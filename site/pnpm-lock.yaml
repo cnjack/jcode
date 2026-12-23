@@ -19,7 +19,7 @@ importers:
         version: 11.11.1
       jcode-ui:
         specifier: ^0.4.1
-        version: 0.4.1(@xyflow/react@12.11.2(@types/react-dom@18.3.7(@types/react@18.3.31))(@types/react@18.3.31)(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(katex@0.17.0)(mermaid@11.16.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
+        version: 0.4.1(@xyflow/react@12.11.2(@types/react-dom@18.3.7(@types/react@18.3.31))(@types/react@18.3.31)(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(katex@0.17.0)(mermaid@11.16.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(tailwindcss@4.3.5)
       jcode-ui-core:
         specifier: ^0.4.0
         version: 0.4.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -949,8 +949,8 @@ packages:
     resolution: {integrity: sha512-aN97NXWF6AWBTahfVOIrB/NShkzi5H7F9r1s9mD3cDj4Ko5f2qhhVoYMibXF7GlLveb/D2ioWay8lxI97Ven3g==}
     engines: {node: '>=0.12'}
 
-  es-toolkit@1.49.0:
-    resolution: {integrity: sha512-G5iZ6Pc/FNRY/soKZHC+TxGDD83rHUDXxzaWhGCX44vAv/tMs56WMusnm/KMNK+luUPsgA9U28cGr4RDlSzL2g==}
+  es-toolkit@1.54.0:
+    resolution: {integrity: sha512-FJGi3boRWj37yPXkjLxSJnz0NZoDrBZbmWFz1EBu4bi57oeiOubUrucPwm4TEF4z5G4RIfD28utqMrXa/evTNQ==}
 
   esbuild@0.25.12:
     resolution: {integrity: sha512-bbPBYYrtZbkt6Os6FiTLCTFxvq4tt3JKall1vRwshA3fdVztsLAatFaZobhkBC8/BrPetoa0oksYoKXoG4ryJg==}
@@ -1522,6 +1522,9 @@ packages:
   stylis@4.4.0:
     resolution: {integrity: sha512-5Z9ZpRzfuH6l/UAvCPAPUo3665Nk2wLaZU3x+TLHKVzIz33+sbJqbtrYoC3KD4/uVOr2Zp+L0LySezP9OHV9yA==}
 
+  tailwindcss@4.3.5:
+    resolution: {integrity: sha512-FcQk9BuffmEHJP2G0XmB2SplU1aLTI7j07Kunk+U74Ny+XiWOtzXz9aujFZ/avntw1e2cOv/3PkgzflQ7gX2vQ==}
+
   tinyexec@1.2.4:
     resolution: {integrity: sha512-SHf/r48b7vOrjve9PxJo3MN5v5yuyjHvdUcrQffT3WXMUfnGmHDVbC4k3sHJaJTgZCwpUplIaAo5ANtMyp3YHg==}
     engines: {node: '>=18'}
@@ -1987,9 +1990,10 @@ snapshots:
   '@rollup/rollup-win32-x64-msvc@4.62.2':
     optional: true
 
-  '@tailwindcss/typography@0.5.20':
+  '@tailwindcss/typography@0.5.20(tailwindcss@4.3.5)':
     dependencies:
       postcss-selector-parser: 6.0.10
+      tailwindcss: 4.3.5
 
   '@tanstack/react-virtual@3.14.5(react-dom@18.3.1(react@18.3.1))(react@18.3.1)':
     dependencies:
@@ -2567,7 +2571,7 @@ snapshots:
 
   entities@6.0.1: {}
 
-  es-toolkit@1.49.0:
+  es-toolkit@1.54.0:
     optional: true
 
   esbuild@0.25.12:
@@ -2755,10 +2759,10 @@ snapshots:
       react: 18.3.1
       react-dom: 18.3.1(react@18.3.1)
 
-  jcode-ui@0.4.1(@xyflow/react@12.11.2(@types/react-dom@18.3.7(@types/react@18.3.31))(@types/react@18.3.31)(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(katex@0.17.0)(mermaid@11.16.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1):
+  jcode-ui@0.4.1(@xyflow/react@12.11.2(@types/react-dom@18.3.7(@types/react@18.3.31))(@types/react@18.3.31)(react-dom@18.3.1(react@18.3.1))(react@18.3.1))(katex@0.17.0)(mermaid@11.16.0)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(tailwindcss@4.3.5):
     dependencies:
       '@heroicons/react': 2.2.0(react@18.3.1)
-      '@tailwindcss/typography': 0.5.20
+      '@tailwindcss/typography': 0.5.20(tailwindcss@4.3.5)
       dompurify: 3.4.11
       highlight.js: 11.11.1
       jcode-ui-core: 0.4.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -3049,7 +3053,7 @@ snapshots:
       dagre-d3-es: 7.0.14
       dayjs: 1.11.21
       dompurify: 3.4.11
-      es-toolkit: 1.49.0
+      es-toolkit: 1.54.0
       katex: 0.16.47
       khroma: 2.1.0
       marked: 16.4.2
@@ -3478,6 +3482,8 @@ snapshots:
 
   stylis@4.4.0:
     optional: true
+
+  tailwindcss@4.3.5: {}
 
   tinyexec@1.2.4:
     optional: true
