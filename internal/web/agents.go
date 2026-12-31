@@ -60,6 +60,11 @@ func (s *Server) handleSwitchAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	eng := s.resolveEngine(req.TaskID)
+	endWrite := s.engineWrite(w, r, eng)
+	if endWrite == nil {
+		return
+	}
+	defer endWrite()
 	if eng == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "task not found"})
 		return

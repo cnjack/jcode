@@ -11,10 +11,12 @@
  * Drops events tagged with a task_id that isn't the active task.
  */
 
+import { sessionControls } from './sessionControl'
 import { wsBase } from './apiBase'
 import { getAuthToken } from './authToken'
 
 export interface WSHandlers {
+  onReplayGap?: (id: string) => void
   onAgentStart?: () => void
   onAgentText?: (data: { text: string }) => void
   onToolCall?: (data: {
@@ -114,6 +116,8 @@ export interface PendingTaskEvent {
 }
 
 interface WSMessage {
+  stream?: string
+  seq?: number
   type: string
   task_id?: string
   data?: unknown
@@ -170,6 +174,7 @@ export class WSClient {
   private closed = false
   /** Monotonic id so stale socket callbacks never touch a newer connection. */
   private gen = 0
+  private cursors = new Map<string, { seq: number; stream: string }>()
 
   constructor(handlers: WSHandlers) {
     this.handlers = handlers
@@ -192,9 +197,14 @@ export class WSClient {
 
     const token = getAuthToken()
     const gen = ++this.gen
+    const id = this.handlers.activeTaskId?.()
+    const cursor = id && this.cursors.get(id)
+    const query = id && gen > 1
+      ? '?' + new URLSearchParams({ resume: id, after: String(cursor ? cursor.seq : 0), stream: cursor ? cursor.stream : '' })
+      : ''
     const ws = token
-      ? new WebSocket(`${wsBase()}/api/ws`, ['jcode-auth', token])
-      : new WebSocket(`${wsBase()}/api/ws`)
+      ? new WebSocket(`${wsBase()}/api/ws${query}`, ['jcode-auth', token])
+      : new WebSocket(`${wsBase()}/api/ws${query}`)
     this.ws = ws
 
     ws.onopen = () => {
@@ -211,6 +221,24 @@ export class WSClient {
         const msg: WSMessage = JSON.parse(event.data)
         const taskRoutingEnabled = this.handlers.activeTaskId !== undefined
         const active = this.handlers.activeTaskId?.()
+        if (msg.task_id) {
+          const id = msg.task_id
+          const last = this.cursors.get(id)
+          let missing = msg.type === 'replay_gap'
+          if (msg.stream && msg.seq) {
+            if (!missing && last?.stream === msg.stream && msg.seq <= last.seq) return
+            if (last && (last.stream !== msg.stream || last.seq + 1 !== msg.seq)) missing = true
+            if (this.cursors.size >= 128 && !last) this.cursors.delete(this.cursors.keys().next().value!)
+            this.cursors.set(id, { stream: msg.stream, seq: msg.seq })
+          } else if (missing) this.cursors.delete(id)
+          if (missing && id === active) {
+            sessionControls.observe(id, 'replay_gap')
+            this.handlers.onReplayGap?.(id)
+          }
+          if (msg.type === 'replay_gap') return
+          sessionControls.observe(id, msg.type)
+          if (msg.type === 'control_changed') return
+        }
         let data = msg.data
         if (msg.task_id && TASK_ID_DATA_TYPES.has(msg.type)) {
           data = { ...((data && typeof data === 'object' ? data : {}) as Record<string, unknown>), task_id: msg.task_id }

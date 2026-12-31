@@ -1355,6 +1355,7 @@ func startWebServer(runtime webServerRuntime) error {
 	}()
 
 	srv.SetupNativeMessaging()
+	cloudSup.BeginSessionWrite = srv.BeginRelayWrite
 	cloudSup.Start(runtime.ctx)
 	if err := srv.Start(runtime.ctx); err != nil {
 		return fmt.Errorf("server error: %w", err)

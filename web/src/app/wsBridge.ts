@@ -143,6 +143,9 @@ export function createWSHandlers(
         dispatchWSHandler(handlers, event.type, event.data)
       })
     },
+    onReplayGap: id => {
+      void dispatch(loadSession({ uuid: id, background: true }))
+    },
     onConnectionChange: (connected) => {
       dispatch(sessionActions.setWsConnected(connected))
       if (connected) outbox.reconnect()

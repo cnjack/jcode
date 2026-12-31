@@ -13,12 +13,13 @@
 import { AskUserCard, Thread } from 'jcode-ui'
 import { GoalBanner, ChatInput } from 'jcode-ui/product'
 import { WorktreePanel } from './WorktreePanel'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAppSelector } from '../app/hooks'
 import { useProductComposerHost } from '../app/composerHost'
 import kimiBackground from '../assets/kimi-light-background.webp'
 import zhipuBackground from '../assets/zhipu-light-background.webp'
+import { sessionControls } from '../lib/sessionControl'
 import { apiBase } from '../lib/apiBase'
 import { saveFileLink, validateServiceFileLink } from '../lib/saveFileLink'
 import { ConversationLoadingView } from './ConversationLoadingView'
@@ -69,6 +70,8 @@ function PendingIndicator() {
 export function ChatView({ readOnly }: ChatViewProps) {
   const { t } = useTranslation()
   const taskId = useAppSelector((s) => s.session.currentSessionId)
+  useSyncExternalStore(sessionControls.subscribe, sessionControls.version)
+  const observing = !sessionControls.canWrite(taskId)
   const onDownloadFile = useCallback((href: string, fileName: string): boolean => {
     const base = apiBase || document.baseURI
     try {
@@ -142,9 +145,9 @@ export function ChatView({ readOnly }: ChatViewProps) {
     ? t('workspace.noProject')
     : projectName(projectPath) || 'jcode'
 
-  if (readOnly) {
+  if (readOnly || observing) {
     return (
-      <div className="chat-panel flex min-h-0 flex-1 flex-col">
+      <div className="chat-panel flex min-h-0 flex-1 flex-col" data-observing={observing || undefined}>
         <div className="min-h-0 flex-1">
           <Thread
             overscanBottom={8}

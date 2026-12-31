@@ -55,6 +55,11 @@ func (s *Server) handleSetGoal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	eng := s.resolveEngine(req.TaskID)
+	endWrite := s.engineWrite(w, r, eng)
+	if endWrite == nil {
+		return
+	}
+	defer endWrite()
 	if eng == nil || eng.env == nil || eng.env.GoalStore == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "task goals not available"})
 		return
@@ -86,6 +91,11 @@ func (s *Server) handleSetGoal(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleClearGoal(w http.ResponseWriter, r *http.Request) {
 	taskID := r.URL.Query().Get("task_id")
 	eng := s.resolveEngine(taskID)
+	endWrite := s.engineWrite(w, r, eng)
+	if endWrite == nil {
+		return
+	}
+	defer endWrite()
 	if taskID != "" && eng == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "task goals not available"})
 		return
@@ -113,6 +123,11 @@ func (s *Server) handleApproval(w http.ResponseWriter, r *http.Request) {
 	// to nil — so a stray id can't resolve against the active task's handler-local
 	// approval ids.
 	reng := s.resolveEngine(req.TaskID)
+	endWrite := s.engineWrite(w, r, reng)
+	if endWrite == nil {
+		return
+	}
+	defer endWrite()
 	if reng == nil || reng.handler == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such task"})
 		return
@@ -237,6 +252,11 @@ func (s *Server) handleAskUser(w http.ResponseWriter, r *http.Request) {
 	// Route the answer to the requesting task's handler. Empty task_id → active;
 	// non-empty unknown → reject (ids are handler-local).
 	eng := s.resolveEngine(req.TaskID)
+	endWrite := s.engineWrite(w, r, eng)
+	if endWrite == nil {
+		return
+	}
+	defer endWrite()
 	if eng == nil || eng.handler == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no such task"})
 		return

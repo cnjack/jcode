@@ -28,6 +28,7 @@ type CapabilityWorkspace struct {
 }
 
 type DeviceCapabilities struct {
+	SessionControl   int                      `json:"session_control,omitempty"`
 	CurrentWorkspace *CapabilityWorkspace     `json:"current_workspace,omitempty"`
 	WorkspaceActions []string                 `json:"workspace_actions"`
 	Projects         []CapabilityProject      `json:"projects"`
@@ -83,6 +84,9 @@ func (c *Connector) collectCapabilities(ctx context.Context) *DeviceCapabilities
 		SlashCommands:    []CapabilitySlashCommand{},
 	}
 
+	if c.e2eeActive() && c.cfg.BeginSessionWrite != nil {
+		caps.SessionControl = 1
+	}
 	status, body, statusErr := c.local.getJSON(ctx, "/api/status")
 	if statusErr == nil && status == http.StatusOK {
 		var current struct {

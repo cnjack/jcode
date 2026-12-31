@@ -126,11 +126,21 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	eng := s.resolveEngine(r.Header.Get(sessionHeader))
+	if eng == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "task not found"})
+		return
+	}
+	end := s.engineWrite(w, r, eng)
+	if end == nil {
+		return
+	}
+	defer end()
 	ctx, cancel := context.WithTimeout(s.rootCtx(), 30*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "sh", "-c", req.Command)
-	cmd.Dir = s.activePwd()
+	cmd.Dir = eng.pwd
 
 	output, err := cmd.CombinedOutput()
 	exitCode := 0

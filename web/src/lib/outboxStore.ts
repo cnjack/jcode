@@ -18,6 +18,7 @@ export type SendState = 'queued' | 'waiting' | 'sending' | 'steering' | 'unknown
 
 export interface Outgoing extends LocalMessage {
   review?: LineNote[]
+  controlEpoch?: string
   id: string
   state: SendState
   fallback?: boolean

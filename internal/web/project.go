@@ -153,7 +153,7 @@ func (s *Server) handleSwitchProject(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	s.ptyMgr.closeForTask(prevTaskID) // outgoing task's PTYs only
+	s.closeLegacyTerminals(prevTaskID) // outgoing task's PTYs only
 	s.setActiveEngine(eng)
 
 	// Reset todos for the (now empty) active task view.
@@ -203,6 +203,11 @@ func (s *Server) handleSetApprovalMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	eng := s.resolveEngine(req.TaskID)
+	endWrite := s.engineWrite(w, r, eng)
+	if endWrite == nil {
+		return
+	}
+	defer endWrite()
 	if eng == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "task not found"})
 		return

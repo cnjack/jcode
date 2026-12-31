@@ -48,6 +48,7 @@ var eventDurability = map[string]bool{
 	"subagent_event": true,
 	// --- ephemeral: token-level increments (lossy by design) ---
 	"agent_text":        false, // streaming assistant text chunk; the full message is replayable from the session file and the terminal state rides agent_done
+	"control_changed":   false, // invalidation only, never a grant
 	"token_update":      false, // cumulative token counters, fire after every LLM call
 	"subagent_progress": false, // intermediate subagent tool progress lines
 }
@@ -416,6 +417,9 @@ func (c *Connector) handleWSEvent(ctx context.Context, batcher *eventBatcher, ms
 		return
 	}
 
+	if ev.Type == "control_changed" && !c.e2eeActive() {
+		return
+	}
 	if !isDurableEvent(ev.Type) {
 		// Accumulate agent_text deltas so a durable agent_message can be
 		// synthesized when the run finishes (see agentTextBuffers).

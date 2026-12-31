@@ -6,6 +6,9 @@ import type { AutomationItem, AutomationRun, AutomationTemplate, AutomationCreat
 import { apiBase } from './apiBase'
 import { getAuthToken, notifyAuthExpired } from './authToken'
 
+import { sessionControls } from './sessionControl'
+import type { ControlAction, SessionControl } from './sessionControl'
+
 interface RequestOptions extends RequestInit {
   /**
    * Skip auto Authorization injection AND the global 401 handler. Used by
@@ -48,7 +51,11 @@ async function request<T>(path: string, options?: RequestOptions): Promise<T> {
   if (token && !options?.skipAuth && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`)
   }
+  await sessionControls.authorize(path, options?.method || 'GET', options?.body, headers)
   const resp = await fetch(`${apiBase}${path}`, { ...options, headers })
+  if (resp.status === 409 && !path.endsWith('/control') && headers.has('X-Jcode-Session')) {
+    sessionControls.invalidate(headers.get('X-Jcode-Session')!)
+  }
   if (!resp.ok) throw await responseError(resp, options?.skipAuth ? undefined : token)
   return resp.json()
 }
@@ -66,6 +73,7 @@ async function requestForm<T>(path: string, form: FormData): Promise<T> {
   const headers = new Headers()
   const token = getAuthToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
+  await sessionControls.authorize(path, 'POST', form, headers)
   const resp = await fetch(`${apiBase}${path}`, { method: 'POST', headers, body: form })
   if (!resp.ok) throw await responseError(resp, token)
   return resp.json()
@@ -76,11 +84,16 @@ async function requestVoid(path: string, method: string, body?: string): Promise
   const token = getAuthToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
   if (body !== undefined) headers.set('Content-Type', 'application/json')
+  await sessionControls.authorize(path, method, body, headers)
   const resp = await fetch(`${apiBase}${path}`, { method, headers, body })
   if (!resp.ok) throw await responseError(resp, token)
 }
 
 export const api = {
+  control: (id: string, action: ControlAction, request_id: string | undefined, headers: Headers) =>
+    request<SessionControl>('/api/tasks/' + encodeURIComponent(id) + '/control', {
+      method: 'POST', headers, cache: 'no-store', body: JSON.stringify({ action, request_id }),
+    }),
   activities: (session: string) =>
     request<Activity[]>(`/api/tasks/${encodeURIComponent(session)}/activity`, { cache: 'no-store' }),
   activity: (session: string, id: string) =>
@@ -93,7 +106,7 @@ export const api = {
       body: JSON.stringify({ before_user_message: beforeUserMessage, task_id: taskId }),
     }),
   health: () =>
-    request<{ status: string; version: string; pwd: string; project?: string; workspace_key?: string; workspace_kind?: WorkspaceKind; provider: string; model: string; agent?: string; mode: string; session_id: string; fresh_session?: boolean; recent_project?: string; recent_session_id?: string; recent_workspace_kind?: WorkspaceKind; running: boolean; image_support?: boolean; needs_setup?: boolean; auth_required?: boolean }>(
+    request<{ session_control?: number; status: string; version: string; pwd: string; project?: string; workspace_key?: string; workspace_kind?: WorkspaceKind; provider: string; model: string; agent?: string; mode: string; session_id: string; fresh_session?: boolean; recent_project?: string; recent_session_id?: string; recent_workspace_kind?: WorkspaceKind; running: boolean; image_support?: boolean; needs_setup?: boolean; auth_required?: boolean }>(
       '/api/health', { cache: 'no-store', skipAuth: true },
     ),
   // version reports the running jcode build; check=true also asks the server
@@ -428,12 +441,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ paths }),
     }),
-  ptyCreate: () =>
-    request<{ id: string }>('/api/pty', { method: 'POST' }),
-  ptyList: () =>
-    request<{ sessions: string[] }>('/api/pty'),
-  ptyKill: (id: string) =>
-    request<{ status: string }>(`/api/pty/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  ptyCreate: (task?: string) =>
+    request<{ id: string }>('/api/pty' + (task ? '?task_id=' + encodeURIComponent(task) : ''), { method: 'POST' }),
+  ptyList: (id?: string) =>
+    request<{ sessions: string[] }>('/api/pty' + (id ? '?task_id=' + encodeURIComponent(id) : '')),
+  ptyKill: (id: string, task?: string) =>
+    request<{ status: string }>(`/api/pty/${encodeURIComponent(id)}` + (task ? '?task_id=' + encodeURIComponent(task) : ''), { method: 'DELETE' }),
   approvalMode: (taskId?: string) =>
     request<{ auto_approve: boolean }>(`/api/approval/mode${taskId ? `?task_id=${encodeURIComponent(taskId)}` : ''}`),
   setApprovalMode: (autoApprove: boolean, taskId?: string) =>

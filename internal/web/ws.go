@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"sync"
 	"sync/atomic"
 
@@ -13,10 +14,11 @@ import (
 
 // WSClient represents a connected WebSocket client.
 type WSClient struct {
-	conn    *websocket.Conn
-	sendCh  chan []byte
-	mu      sync.Mutex
-	closeCh sync.Once
+	conn   *websocket.Conn
+	sendCh chan []byte
+	mu     sync.Mutex
+	sendMu sync.Mutex
+	closed bool
 
 	// subMu guards the task subscription set. subAll is true until the client
 	// sends its first `subscribe` (so legacy clients that never subscribe keep
@@ -84,23 +86,38 @@ func (c *WSClient) writePump() {
 }
 
 func (c *WSClient) send(data []byte) {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.closed {
+		return
+	}
 	select {
 	case c.sendCh <- data:
 	default:
-		// drop slow client
+		// A silent drop could hide the last approval or completion forever.
+		// Let a slow subscriber recover through the bounded resume path.
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
 	}
 }
 
 func (c *WSClient) close() {
-	c.closeCh.Do(func() { close(c.sendCh) })
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if !c.closed {
+		c.closed = true
+		close(c.sendCh)
+	}
 }
 
 // WSBroker manages WebSocket client connections and broadcasts events.
 type WSBroker struct {
-	mu      sync.RWMutex
-	clients map[uint64]*WSClient
-	nextID  atomic.Uint64
-	closed  atomic.Bool
+	mu        sync.RWMutex
+	clients   map[uint64]*WSClient
+	histories map[string]*eventHistory
+	nextID    atomic.Uint64
+	closed    atomic.Bool
 }
 
 // NewWSBroker creates a new WebSocket broker.
@@ -112,11 +129,19 @@ func NewWSBroker() *WSBroker {
 
 // Register adds a new WebSocket client and returns an ID + unsubscribe func.
 func (b *WSBroker) Register(conn *websocket.Conn) (uint64, *WSClient, func()) {
+	return b.register(conn, nil)
+}
+func (b *WSBroker) register(conn *websocket.Conn, q url.Values) (uint64, *WSClient, func()) {
 	id := b.nextID.Add(1)
 	client := newWSClient(conn)
 
 	b.mu.Lock()
-	b.clients[id] = client
+	if b.closed.Load() {
+		client.close()
+	} else {
+		b.replay(client, q)
+		b.clients[id] = client
+	}
 	b.mu.Unlock()
 
 	return id, client, func() {
@@ -132,13 +157,22 @@ func (b *WSBroker) Broadcast(event WSEvent) {
 	if b.closed.Load() {
 		return
 	}
-	data, err := json.Marshal(event)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed.Load() {
+		return
+	}
+	var data []byte
+	var err error
+	if event.TaskID == "" {
+		data, err = json.Marshal(event)
+	} else {
+		data, err = b.history(event.TaskID).encode(event)
+	}
 	if err != nil {
 		config.Logger().Printf("[ws] marshal error: %v", err)
 		return
 	}
-	b.mu.RLock()
-	defer b.mu.RUnlock()
 	for _, client := range b.clients {
 		if !client.wants(event.TaskID) {
 			continue
@@ -167,7 +201,9 @@ func (b *WSBroker) ClientCount() int {
 
 // WSEvent is a WebSocket message envelope.
 type WSEvent struct {
-	Type string `json:"type"`
+	Seq    uint64 `json:"seq,omitempty"`
+	Stream string `json:"stream,omitempty"`
+	Type   string `json:"type"`
 	// TaskID tags the event with the task (engine) it came from so the client can
 	// route it to the right task view, and so the broker can deliver it only to
 	// clients subscribed to that task. Empty for global/server-wide events
@@ -203,7 +239,7 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	id, client, unsub := s.wsBroker.Register(conn)
+	id, client, unsub := s.wsBroker.register(conn, r.URL.Query())
 	config.Logger().Printf("[ws] client %d connected", id)
 
 	// Write pump: send events to client.
@@ -268,6 +304,13 @@ func (s *Server) handleWSMessage(client *WSClient, msg WSIncoming) {
 		if reng == nil || reng.handler == nil {
 			return
 		}
+		// This compatibility frame has no client or epoch. Current clients
+		// use the authenticated HTTP completion endpoint.
+		end := s.controls.begin(reng.taskID, "", "")
+		if end == nil {
+			return
+		}
+		defer end()
 		approved, approveAll := data.Approved, data.ApproveAll
 		var resolveErr error
 		if data.OptionID != "" {

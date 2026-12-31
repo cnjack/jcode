@@ -26,12 +26,13 @@ import (
 // ConnectorConfig carries everything the connector needs. The zero durations
 // fall back to production defaults; tests inject short ones.
 type ConnectorConfig struct {
-	CloudURL    string         // orchestrator base URL (config.cloud.url, else credentials)
-	Credentials *Credentials   // device identity from ~/.jcode/cloud.json
-	AppConfig   *config.Config // live config for the encrypted portable-preferences whitelist
-	LocalBase   string         // local web control plane, e.g. http://127.0.0.1:8080
-	LocalToken  string         // web auth token (empty when the server doesn't require auth)
-	Version     string         // jcode version reported at register
+	BeginSessionWrite func(string, string, string) func()
+	CloudURL          string         // orchestrator base URL (config.cloud.url, else credentials)
+	Credentials       *Credentials   // device identity from ~/.jcode/cloud.json
+	AppConfig         *config.Config // live config for the encrypted portable-preferences whitelist
+	LocalBase         string         // local web control plane, e.g. http://127.0.0.1:8080
+	LocalToken        string         // web auth token (empty when the server doesn't require auth)
+	Version           string         // jcode version reported at register
 
 	// Optional knobs (tests inject these; zero values use defaults).
 	HTTPClient        *http.Client
@@ -277,8 +278,8 @@ func (c *Connector) syncEnabled(sessionID string) bool {
 }
 
 // sealUplink encrypts one uplink payload field when the CEK cipher is active;
-// on the plaintext grey path (or on seal failure, which must never block the
-// relay) it returns the input unchanged.
+// on the plaintext grey path it returns the input unchanged. A failed seal
+// must never expose the original contents to the relay.
 func (c *Connector) sealUplink(plaintext json.RawMessage) json.RawMessage {
 	cipher := c.cipherSnapshot()
 	if cipher == nil || len(plaintext) == 0 {
@@ -286,8 +287,8 @@ func (c *Connector) sealUplink(plaintext json.RawMessage) json.RawMessage {
 	}
 	sealed, err := cipher.Seal(plaintext)
 	if err != nil {
-		c.logf("seal failed, sending plaintext: %v", err)
-		return plaintext
+		c.logf("seal failed, omitting payload: %v", err)
+		return nil
 	}
 	return sealed
 }
@@ -371,7 +372,9 @@ func (c *Connector) Run(ctx context.Context) {
 	// Seed seq numbers from the server's per-session high-water marks BEFORE
 	// the event pump starts assigning seqs (续号). Best-effort: a failure just
 	// means the next successful upsert seeds instead.
+	syncedGen := c.sessionKeyGen()
 	if err := c.syncSessions(ctx); err != nil {
+		syncedGen = -1
 		c.logf("initial session upsert failed (will retry): %v", err)
 	}
 
@@ -380,7 +383,7 @@ func (c *Connector) Run(ctx context.Context) {
 		"heartbeat":     c.heartbeatLoop,
 		"poll":          c.pollLoop,
 		"event_pump":    c.eventPumpLoop,
-		"session_sync":  c.sessionSyncLoop,
+		"session_sync":  func(ctx context.Context) { c.sessionSyncLoop(ctx, syncedGen) },
 		"settings_sync": c.accountSettingsLoop,
 		"provider_sync": c.providerConfigLoop,
 	} {
@@ -587,6 +590,11 @@ func (l *localControlPlane) doJSON(ctx context.Context, method, path string, bod
 		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if a, ok := ctx.Value(relayControlKey{}).(relayBinding); ok {
+		req.Header.Set("X-Jcode-Session", a.SessionID)
+		req.Header.Set("X-Jcode-Client", a.Client)
+		req.Header.Set("X-Jcode-Epoch", a.Epoch)
+	}
 	if l.token != "" {
 		req.Header.Set("Authorization", "Bearer "+l.token)
 	}
@@ -669,6 +677,18 @@ type workspaceBrowsePayload struct {
 // executeCommand dispatches one command to the local control plane and
 // returns the ack status ("ok"|"error") plus the ack result payload.
 func (c *Connector) executeCommand(ctx context.Context, cmd DeviceCommand) (string, any) {
+	switch cmd.Kind {
+	case "session.control", "chat.send", "chat.stop", "session.delete", "workspace.draft_pr", "approval.respond":
+		bound, end, err := c.bindCommand(ctx, &cmd)
+		if err != nil {
+			return "error", map[string]string{"error": err.Error()}
+		}
+		defer end()
+		ctx = bound
+		if cmd.Kind == "session.control" {
+			return c.execSessionControl(ctx, cmd)
+		}
+	}
 	switch cmd.Kind {
 	case "chat.send":
 		return c.execChatSend(ctx, cmd)

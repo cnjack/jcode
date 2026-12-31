@@ -1,5 +1,6 @@
 import type { LineNote } from '../lib/review'
 import { api, isAPIError } from '../lib/api'
+import { sessionControls } from '../lib/sessionControl'
 import { browserOutbox } from '../lib/outboxStore'
 import type { LocalMessage, OutboxStore, Outgoing, ConversationQueue, SendState } from '../lib/outboxStore'
 import { droppedFilePrompt } from 'jcode-ui/product'
@@ -199,6 +200,7 @@ export class Outbox {
       const draft = q.items.find(m => m.id === id && m.state === 'draft')
       if (q.staged || first(q) || !draft) return
       draft.state = 'queued'
+      draft.controlEpoch = sessionControls.view(sid)?.epoch
       queued = true
     })
     if (row && !queued) this.notice(sid, 'changed')
@@ -210,7 +212,7 @@ export class Outbox {
     try {
       await this.start()
       if (!sid || generation !== this.generation) return false
-      const item: Outgoing = { ...message, id: messageId(), state: draft ? 'draft' : 'queued' }
+      const item: Outgoing = { ...message, id: messageId(), state: draft ? 'draft' : 'queued', controlEpoch: sessionControls.view(sid)?.epoch }
       let saved = false
       const row = await this.update(sid, q => {
         // A second window may have changed the selection while this editor
@@ -260,6 +262,7 @@ export class Outbox {
       else {
         if (replacement) Object.assign(item, replacement, { id: messageId() })
         item.state = action === 'draft' ? 'draft' : 'queued'
+        item.controlEpoch = sessionControls.view(sid)?.epoch
         item.fallback = false
       }
     })
@@ -349,6 +352,14 @@ export class Outbox {
       receiptKey = receipt.receipt_key || id
       if (receipt.status === 'received') return await accept(receipt.steered, false)
       if (receipt.status !== 'missing') throw new Error('Unrecognized receipt')
+      // A second tab can see the same durable queue. It may reconcile a
+      // receipt but may never submit a message prepared by a prior owner.
+      if (!sessionControls.canWrite(sid)) return
+      if (head.controlEpoch && head.controlEpoch !== sessionControls.view(sid)?.epoch) {
+        await transition('draft')
+        this.notice(sid, 'changed')
+        return
+      }
       if (q?.paused || (!steer && !receipt.ready)) {
         if (head.state !== 'waiting') await transition('waiting', head.state === 'steering')
         if (!q?.paused) this.reconcile(sid)
@@ -384,6 +395,10 @@ export class Outbox {
       }
       if (this.snapshot.scope !== scope) return
       content = [head.text, ...files.map(droppedFilePrompt)].filter(Boolean).join('\n\n')
+      if (head.controlEpoch && (head.controlEpoch !== sessionControls.view(sid)?.epoch || !sessionControls.canWrite(sid))) {
+        await transition('draft')
+        return
+      }
       posting = true
       const response = await this.transport.chat(content, undefined, sid, head.images, {
         scope, message_id: id, steer, files, ...(head.citation && { citation: head.citation }),

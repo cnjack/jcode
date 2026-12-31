@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConversationQueue, OutboxStore } from '../lib/outboxStore'
+import { sessionControls } from '../lib/sessionControl'
 import { Outbox } from './outbox'
 
 function memory(): OutboxStore {
@@ -41,10 +42,30 @@ function fixture(db = memory(), principal = scope) {
 beforeEach(() => { vi.stubGlobal('BroadcastChannel', undefined) })
 afterEach(() => {
   boxes.splice(0).forEach(b => b.stop())
+  sessionControls.configure(false)
   vi.unstubAllGlobals()
 })
 
 describe('durable task outbox', () => {
+  it('checks the old receipt and restores an unsent message to drafts after handoff', async () => {
+    const { box, chat, head, receipt } = fixture()
+    let epoch = 'initial'
+    sessionControls.configure(true, async id => ({
+      session_id: id, state: 'controller', epoch, expires_at: Date.now() + 60000, owner: 'desktop',
+    }))
+    await sessionControls.refresh(sid)
+    receipt.mockResolvedValueOnce({ ...missing, ready: false })
+    await box.enqueue(sid, { text: 'wait for this' })
+    await wait(() => expect(head()?.state).toBe('waiting'))
+    epoch = 'after-handoff'
+    await sessionControls.refresh(sid)
+    box.wake(sid)
+    await wait(() => expect(head()?.state).toBe('draft'))
+    expect(head()?.text).toBe('wait for this')
+    expect(receipt).toHaveBeenCalledTimes(2)
+    expect(chat).not.toHaveBeenCalled()
+  })
+
   it('retains the same head on a 409 and retries only on confirmed readiness', async () => {
     const { box, chat, head, receipt } = fixture()
     chat.mockRejectedValueOnce(failure(409, 'busy'))

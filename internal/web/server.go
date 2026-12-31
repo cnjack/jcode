@@ -50,8 +50,9 @@ type Server struct {
 	// tasks holds every live task engine keyed by task id (session UUID). Wired in
 	// the routing increment; the bootstrap Engine above is the current de-facto
 	// entry until then.
-	tasks   map[string]*Engine
-	tasksMu sync.RWMutex
+	tasks    map[string]*Engine
+	tasksMu  sync.RWMutex
+	controls controlBook
 	// taskCreateMu serializes the resolve-or-create path for explicit task IDs.
 	// Engine construction is intentionally outside tasksMu because factories can
 	// perform I/O; this mutex prevents two first requests for the same unknown ID
@@ -467,7 +468,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	mux.HandleFunc("GET /api/sessions/{id}", s.handleGetSession)
 	mux.HandleFunc("GET /api/sessions/{id}/delete-impact", s.handleSessionDeleteImpact)
-	mux.HandleFunc("DELETE /api/sessions/{id}", s.handleDeleteSession)
+	mux.HandleFunc("DELETE /api/sessions/{id}", s.guardedTask(s.handleDeleteSession))
 	mux.HandleFunc("POST /api/sessions", s.handleNewSession)
 	mux.HandleFunc("POST /api/sessions/activate", s.handleActivateSession)
 	mux.HandleFunc("GET /api/config", s.handleGetConfig)
@@ -482,29 +483,30 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("GET /api/files", s.handleListFiles)
 	mux.HandleFunc("GET /api/files/content", s.handleReadFile)
 	mux.HandleFunc("GET /api/tasks/{id}/worktrees", s.handleTaskWorktrees)
-	mux.HandleFunc("POST /api/tasks/{id}/worktrees", s.handleTaskWorktrees)
+	mux.HandleFunc("POST /api/tasks/{id}/worktrees", s.guardedTask(s.handleTaskWorktrees))
+	mux.HandleFunc("POST /api/tasks/{id}/control", s.handleSessionControl)
 	mux.HandleFunc("GET /api/tasks/{id}/activity", s.handleActivity)
 	mux.HandleFunc("GET /api/tasks/{id}/activity/{child}", s.handleActivity)
-	mux.HandleFunc("POST /api/tasks/{id}/activity/{child}/stop", s.handleActivity)
+	mux.HandleFunc("POST /api/tasks/{id}/activity/{child}/stop", s.guardedTask(s.handleActivity))
 	mux.HandleFunc("GET /api/tasks/{id}/artifacts", s.handleListArtifacts)
-	mux.HandleFunc("POST /api/tasks/{id}/uploads", s.handleTaskUpload)
+	mux.HandleFunc("POST /api/tasks/{id}/uploads", s.guardedTask(s.handleTaskUpload))
 	mux.HandleFunc("GET /api/tasks/{id}/artifacts/{artifactID}/content", s.handleArtifactContent)
 	mux.HandleFunc("GET /api/tasks/{id}/artifacts/{artifactID}/download", s.handleArtifactDownload)
 	mux.HandleFunc("HEAD /api/tasks/{id}/artifacts/{artifactID}/download", s.handleArtifactDownload)
 	mux.HandleFunc("GET /api/tasks/{id}/files/download", s.handleTaskFileDownload)
 	mux.HandleFunc("HEAD /api/tasks/{id}/files/download", s.handleTaskFileDownload)
 	mux.HandleFunc("PATCH /api/tasks/{id}/artifacts/viewed", s.handleArtifactsViewed)
-	mux.HandleFunc("POST /api/tasks/{id}/artifacts/{artifactID}/shares", s.handleCreateArtifactShare)
+	mux.HandleFunc("POST /api/tasks/{id}/artifacts/{artifactID}/shares", s.guardedTask(s.handleCreateArtifactShare))
 	mux.HandleFunc("GET /api/tasks/{id}/artifacts/{artifactID}/shares", s.handleListArtifactShares)
-	mux.HandleFunc("DELETE /api/tasks/{id}/artifacts/{artifactID}/shares/{shareID}", s.handleRevokeArtifactShare)
+	mux.HandleFunc("DELETE /api/tasks/{id}/artifacts/{artifactID}/shares/{shareID}", s.guardedTask(s.handleRevokeArtifactShare))
 	// Per-session provider-tool overrides were never a stable product contract.
 	// Keep explicit API tombstones so removed GET requests cannot fall through to
 	// the SPA index and look successful to older clients.
 	mux.HandleFunc("GET /api/tasks/{id}/tool-overrides", http.NotFound)
 	mux.HandleFunc("PUT /api/tasks/{id}/tool-overrides/{tool}", http.NotFound)
 	if s.openArtifact != nil {
-		mux.HandleFunc("POST /api/tasks/{id}/artifacts/{artifactID}/open", s.handleOpenArtifact)
-		mux.HandleFunc("POST /api/tasks/{id}/artifacts/{artifactID}/reveal", s.handleRevealArtifact)
+		mux.HandleFunc("POST /api/tasks/{id}/artifacts/{artifactID}/open", s.guardedTask(s.handleOpenArtifact))
+		mux.HandleFunc("POST /api/tasks/{id}/artifacts/{artifactID}/reveal", s.guardedTask(s.handleRevealArtifact))
 	}
 	mux.HandleFunc("GET /api/status", s.handleStatus)
 	mux.HandleFunc("GET /api/workspace", s.handleWorkspace)
@@ -512,11 +514,11 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("POST /api/git/checkout", s.handleGitCheckout)
 	mux.HandleFunc("GET /api/tasks", s.handleListAllTasks)
 	mux.HandleFunc("GET /api/projects", s.handleListProjects)
-	mux.HandleFunc("PATCH /api/tasks/{id}", s.handleUpdateTask)
+	mux.HandleFunc("PATCH /api/tasks/{id}", s.guardedTask(s.handleUpdateTask))
 	mux.HandleFunc("GET /api/usage/stats", s.handleUsageStats)
 	mux.HandleFunc("GET /api/tasks/{id}/stats", s.handleTaskStats)
 	mux.HandleFunc("GET /api/tasks/{id}/budget", s.handleSessionBudget)
-	mux.HandleFunc("PATCH /api/tasks/{id}/budget", s.handleSessionBudget)
+	mux.HandleFunc("PATCH /api/tasks/{id}/budget", s.guardedTask(s.handleSessionBudget))
 	mux.HandleFunc("GET /api/models", s.handleListModels)
 	mux.HandleFunc("POST /api/model", s.handleSwitchModel)
 	mux.HandleFunc("GET /api/agents", s.handleListAgents)
@@ -527,7 +529,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("POST /api/exec", s.handleExec)
 	mux.HandleFunc("GET /api/diff", s.handleDiff)
 	mux.HandleFunc("GET /api/sessions/{id}/changes", s.handleSessionChanges)
-	mux.HandleFunc("POST /api/sessions/{id}/draft-pr", s.handleSessionDraftPR)
+	mux.HandleFunc("POST /api/sessions/{id}/draft-pr", s.guardedTask(s.handleSessionDraftPR))
 	mux.HandleFunc("GET /api/sessions/{id}/draft-pr/preview", s.handleSessionDraftPreview)
 	mux.HandleFunc("GET /api/mcp", s.handleListMCP)
 	mux.HandleFunc("POST /api/mcp/servers", s.handleCreateMCP)
@@ -767,6 +769,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	project := engineProject(eng)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":                "ok",
+		"session_control":       1,
 		"version":               s.version,
 		"pwd":                   eng.pwd,
 		"project":               project,
@@ -980,7 +983,7 @@ func corsMiddleware(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Jcode-Session, X-Jcode-Client, X-Jcode-Epoch")
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Max-Age", "86400")
 		}

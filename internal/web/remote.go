@@ -336,6 +336,13 @@ func (s *Server) handleRemoteBind(w http.ResponseWriter, r *http.Request) {
 	// did not send a focus flag because bind always foregrounded the new task.
 	// Existing-session reconnects opt in explicitly so a candidate can be
 	// prepared in the background while its history page is still loading.
+	if req.SessionID != "" {
+		end := s.sessionWrite(w, r, req.SessionID)
+		if end == nil {
+			return
+		}
+		defer end()
+	}
 	focus := req.Focus || req.SessionID == ""
 	pc := s.remoteConns.claim(req.ConnectionID)
 	if pc == nil {
@@ -426,7 +433,7 @@ func (s *Server) handleRemoteBind(w http.ResponseWriter, r *http.Request) {
 			prevTaskID = cur.taskID
 		}
 		if prevTaskID != "" && prevTaskID != eng.taskID {
-			s.ptyMgr.closeForTask(prevTaskID)
+			s.closeLegacyTerminals(prevTaskID)
 		}
 		s.setActiveEngine(eng)
 		s.wsBroker.Broadcast(WSEvent{

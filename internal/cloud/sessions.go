@@ -149,12 +149,19 @@ func (c *Connector) syncSessions(ctx context.Context) error {
 	return nil
 }
 
+func (c *Connector) sessionKeyGen() int {
+	if cipher := c.cipherSnapshot(); cipher != nil && !c.cfg.CipherDisabled {
+		return cipher.KeyGen()
+	}
+	return 0
+}
+
 // sessionSyncLoop re-upserts whenever the session index file's mtime changes.
 // It also watches the M19 sync store (~/.jcode/cloud-sessions.json): toggling
 // a session's sync switch does not touch the session index, so without this
 // an opt-in would only surface on the next index write — with it the freshly
 // enabled session's metadata is upserted within one poll interval.
-func (c *Connector) sessionSyncLoop(ctx context.Context) {
+func (c *Connector) sessionSyncLoop(ctx context.Context, syncedGen int) {
 	pathFn := c.cfg.IndexPathFn
 	if pathFn == nil {
 		pathFn = config.SessionsIndexPath
@@ -191,7 +198,10 @@ func (c *Connector) sessionSyncLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			changed := false
+			// Revocation advances the CEK without touching the session index.
+			// Republish metadata and capabilities even for an idle device.
+			gen := c.sessionKeyGen()
+			changed := gen != syncedGen
 			if fi, err := os.Stat(path); err == nil {
 				if !fi.ModTime().Equal(lastMod) {
 					lastMod = fi.ModTime()
@@ -210,9 +220,13 @@ func (c *Connector) sessionSyncLoop(ctx context.Context) {
 			if !changed {
 				continue
 			}
-			if err := c.syncSessions(ctx); err != nil && ctx.Err() == nil {
-				c.logf("session upsert failed: %v", err)
+			if err := c.syncSessions(ctx); err != nil {
+				if ctx.Err() == nil {
+					c.logf("session upsert failed: %v", err)
+				}
+				continue
 			}
+			syncedGen = gen
 		}
 	}
 }
