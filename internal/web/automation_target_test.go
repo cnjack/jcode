@@ -74,7 +74,7 @@ func TestAutomationPreviewAndFailedBuildArePrivate(t *testing.T) {
 	if resp.Code != 200 || !strings.Contains(resp.Body.String(), `"source":"pinned"`) || builds != 0 || len(s.tasks) != 0 || len(store.List()) != 0 {
 		t.Fatalf("preview side effects or unexpected response %s", resp.Body.String())
 	}
-	_, _, err = s.prepareAutomation(a, s.Engine)
+	_, _, err = s.prepareAutomation(t.Context(), a, s.Engine)
 	if err == nil || strings.Contains(err.Error(), "DO-NOT-PERSIST") || builds != 1 || store.State(a.ID).LastTarget != nil {
 		t.Fatalf("failed build leaked or rerouted: %v, calls=%d", err, builds)
 	}

@@ -44,8 +44,10 @@ import type {
   AutomationRun,
   AutomationTemplate,
   AutomationTrigger,
+  WaitSpec,
 } from '../lib/automation'
 import type { ProjectInfo, TaskItem } from '../lib/types'
+import { RunReceipt, WaitFields } from './AutomationWait'
 import { SelectMenu } from './SelectMenu'
 import { AutomationModelFields, type ModelChoice } from './AutomationModelFields'
 
@@ -53,13 +55,14 @@ import { AutomationModelFields, type ModelChoice } from './AutomationModelFields
 
 type View = 'list' | 'templates'
 type StatusFilter = 'all' | 'success' | 'failed'
-type CardState = 'running' | 'error' | 'success' | 'paused' | 'idle'
+type CardState = 'waiting' | 'running' | 'error' | 'success' | 'paused' | 'idle'
 type FormTrigger = 'manual' | 'hourly' | 'daily' | 'weekly' | 'once' | 'cron'
 
 const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const
 
 function cardState(a: AutomationItem): CardState {
   const s = a.state.last_status
+  if (s === 'waiting') return 'waiting'
   if (s === 'running') return 'running'
   if (s === 'error' || s === 'interrupted' || s === 'skipped') return 'error'
   if (!a.enabled) return 'paused'
@@ -76,7 +79,7 @@ function lastErrorLabel(a: AutomationItem, t: TFunction) {
 }
 
 function isRunning(a: AutomationItem): boolean {
-  return a.state.last_status === 'running'
+  return a.state.last_status === 'running' || a.state.last_status === 'waiting'
 }
 
 /** Compact relative time: "just now" / "3m" / "6h 12m" / "3d". */
@@ -214,11 +217,11 @@ function StatusChip({ state }: { state: CardState }) {
       </span>
     )
   }
-  if (state === 'running') {
+  if (state === 'running' || state === 'waiting') {
     return (
       <span className="inline-flex flex-shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--accent-wash)] px-[7px] py-[3px] text-[10.5px] font-semibold leading-none text-[var(--color-primary)]">
-        <PlayIcon className="h-3 w-3" />
-        {t('automations.status.running')}
+        {state === 'waiting' ? <ClockIcon className="h-3 w-3" /> : <PlayIcon className="h-3 w-3" />}
+        {state === 'waiting' ? t('automations.wait.waiting') : t('automations.status.running')}
       </span>
     )
   }
@@ -270,6 +273,7 @@ interface EditorState {
 }
 
 interface FormValues {
+  wait: WaitSpec
   choice: ModelChoice
   name: string
   trigger: FormTrigger
@@ -309,6 +313,7 @@ function applyTrigger(trig: AutomationTrigger, base: FormValues): FormValues {
 function buildForm(editing: AutomationItem | null, prefill: Partial<AutomationCreate> | null): FormValues {
   const saved = editing ?? prefill
   const blank: FormValues = {
+    wait: saved?.wait ?? { kind: '' },
     choice: { provider: saved?.provider || '', model: saved?.model || '', fallback_model: saved?.fallback_model || '' },
     name: '',
     trigger: 'daily',
@@ -372,6 +377,7 @@ function buildPayload(form: FormValues, runNow: boolean): AutomationCreate {
   if (form.trigger !== 'manual') mode = 'full_access'
   return {
     ...form.choice,
+    wait: form.wait,
     name: form.name.trim(),
     prompt: form.prompt.trim(),
     trigger,
@@ -761,6 +767,7 @@ function AutomationEditor({
             </div>
           ) : null}
 
+          <WaitFields value={form.wait} onChange={w => update('wait', w)} />
           <AutomationModelFields value={form.choice} onChange={(choice) => update('choice', choice)} preview={preview} />
           <label className="flex flex-col gap-1.5">
             <span className="text-xs font-semibold text-[var(--color-foreground)]">{t('automations.editor.prompt')}</span>
@@ -814,6 +821,18 @@ function AutomationEditor({
 
 // ─── Main view ───────────────────────────────────────────────────────────────
 
+// A brand new workspace has no session metadata yet. Offer the current
+// local project, without selecting a directory on the user's behalf.
+async function automationProjects(): Promise<ProjectInfo[]> {
+  const projects = await api.projects().catch(() => null)
+  if (!projects) return []
+  if (projects.some(project => project.workspace_kind !== 'scratch')) return projects
+  const active = await api.health().catch(() => null)
+  const path = active?.project || active?.pwd
+  if (active?.workspace_kind !== 'project' || !path || path.includes('://')) return projects
+  return [...projects, { path, workspace_kind: 'project' }]
+}
+
 export function AutomationsView({
   onOpenRun,
   onOpenConversation,
@@ -855,15 +874,16 @@ export function AutomationsView({
   // Hidden windows and idle manual lists do no background polling.
   useEffect(() => {
     if (view !== 'list' || editor) return
-    const running = checkStartedRun.current || items.some(isRunning)
-    const scheduled = items.some((a) => a.enabled && a.trigger.type !== 'manual')
+    const running = checkStartedRun.current || items.some(a => a.state.last_status === 'running' || ['ready', 'sending', 'query'].includes(a.state.checkpoint?.phase || ''))
+    const parked = items.some(a => a.state.last_status === 'waiting')
+    const scheduled = parked || items.some((a) => a.enabled && a.trigger.type !== 'manual')
     if (!running && !scheduled) return
     let disposed = false
     let inFlight = false
     let timer: ReturnType<typeof setTimeout>
     const revision = refreshRevision.current
     const schedule = () => {
-      if (!disposed && !document.hidden) timer = setTimeout(refresh, running ? 1200 : 30000)
+      if (!disposed && !document.hidden) timer = setTimeout(refresh, running ? 1200 : parked ? 8000 : 30000)
     }
     async function refresh() {
       clearTimeout(timer)
@@ -875,6 +895,7 @@ export function AutomationsView({
         const changed = checkStartedRun.current || next.length !== items.length || next.some((a, i) => {
           const prev = items[i]
           return a.id !== prev?.id || a.updated_at !== prev.updated_at || a.enabled !== prev.enabled ||
+            a.state.checkpoint?.wait_id !== prev.state.checkpoint?.wait_id || a.state.checkpoint?.phase !== prev.state.checkpoint?.phase ||
             a.state.last_status !== prev.state.last_status || a.state.last_run_at !== prev.state.last_run_at ||
             a.state.next_run_at !== prev.state.next_run_at
         })
@@ -911,7 +932,7 @@ export function AutomationsView({
       api.automations(),
       api.automationRuns(),
       api.automationTemplates(),
-      api.projects().catch(() => [] as ProjectInfo[]),
+      automationProjects(),
       api.tasks().catch(() => [] as TaskItem[]),
     ])
       .then(([autoList, runList, tplList, projectList, conversationList]) => {
@@ -1067,7 +1088,7 @@ export function AutomationsView({
                         ? 'var(--color-success)'
                         : cs === 'error'
                           ? 'var(--color-destructive)'
-                          : cs === 'running'
+                          : cs === 'running' || cs === 'waiting'
                             ? 'var(--color-primary)'
                             : 'var(--color-border)'
                     return (
@@ -1090,9 +1111,11 @@ export function AutomationsView({
                           {cs !== 'paused' && cs !== 'idle' && <StatusChip state={cs} />}
                         </div>
 
-                        <p className="line-clamp-2 min-h-[2.6em] text-[12.5px] leading-relaxed text-[var(--color-muted-foreground)]">
+                        <p className={(cs === 'waiting' ? 'max-h-32 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]' : 'line-clamp-2') + ' min-h-[2.6em] text-[12.5px] leading-relaxed text-[var(--color-muted-foreground)]'}>
                           {a.prompt}
                         </p>
+
+                        <RunReceipt item={a} refresh={fetchAll} />
 
                         {/* meta grid */}
                         <div className="mt-1 grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1 border-t border-[var(--color-border)] pt-2.5">
@@ -1145,7 +1168,7 @@ export function AutomationsView({
                               </span>
                             </>
                           )}
-                          {a.state.last_error && (
+                          {a.state.last_error && cs !== 'waiting' && (
                             <p className="col-span-2 text-xs leading-relaxed text-[var(--color-error-fg)] [overflow-wrap:anywhere]">
                               {lastErrorLabel(a, t)}{' '}
                               <button type="button" onClick={() => editAutomation(a)} className="underline">{t('common.edit')}</button>
@@ -1154,6 +1177,7 @@ export function AutomationsView({
                           <div className="col-span-2 mt-1 flex items-center gap-0.5">
                             <button
                               type="button"
+                              disabled={isRunning(a) && !!a.state.checkpoint}
                               title={t('common.edit')}
                               onClick={() => editAutomation(a)}
                               className="cursor-pointer rounded-[var(--radius-md)] p-1 text-[var(--color-muted-foreground)] transition-colors hover:bg-[var(--color-muted)] hover:text-[var(--color-foreground)]"
@@ -1162,6 +1186,7 @@ export function AutomationsView({
                             </button>
                             <button
                               type="button"
+                              disabled={isRunning(a) && !!a.state.checkpoint}
                               title={t('common.delete')}
                               onClick={() => void remove(a.id)}
                               className="cursor-pointer rounded-[var(--radius-md)] p-1 text-[var(--color-muted-foreground)] transition-colors hover:bg-[var(--color-muted)] hover:text-[var(--color-destructive)]"
@@ -1169,11 +1194,11 @@ export function AutomationsView({
                               <TrashIcon className="h-4 w-4" />
                             </button>
                             <div className="flex-1" />
-                            <Toggle
+                            {!(isRunning(a) && a.state.checkpoint) && <Toggle
                               checked={a.enabled}
                               onChange={(next) => void setEnabled(a, next)}
                               title={a.enabled ? t('automations.enabled') : t('automations.disabled')}
-                            />
+                            />}
                             <button
                               type="button"
                               title={t('automations.runNow')}
