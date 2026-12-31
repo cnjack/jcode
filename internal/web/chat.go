@@ -10,6 +10,7 @@ import (
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/schema"
+
 	"github.com/cnjack/jcode/internal/config"
 	"github.com/cnjack/jcode/internal/flow"
 	"github.com/cnjack/jcode/internal/handler"
@@ -188,6 +189,7 @@ func (s *Server) submitMessage(eng *Engine, message, mode, source, sessionID str
 }
 
 type submitMessageOptions struct {
+	Model        config.ModelRef
 	Agent        *adk.ChatModelAgent
 	EventHandler handler.AgentEventHandler
 }
@@ -201,9 +203,11 @@ func (s *Server) submitMessageWithOptions(
 	images []chatImage,
 	opts submitMessageOptions,
 ) (string, error) {
-	if err := eng.ensureAgentAvailable(); err != nil {
-		eng.running.Store(false)
-		return "", err
+	if opts.Agent == nil {
+		if err := eng.ensureAgentAvailable(); err != nil {
+			eng.running.Store(false)
+			return "", err
+		}
 	}
 
 	// Slash command rewrite: if the original message starts with "/", check for
@@ -350,6 +354,11 @@ func (s *Server) submitMessageWithOptions(
 				Data:     img.Data,
 			})
 		}
+		if source == "automation" {
+			// Keep the local truncated title. Never forward an unattended
+			// prompt to the global small model for title refinement.
+			recorder.SetTitleRefiner(nil)
+		}
 		recorder.RecordUser(agentMsg, entryImages...)
 		if recorder.HasRecording() {
 			session.SaveLastSession(engineProject(eng), recorder.UUID())
@@ -412,6 +421,9 @@ func (s *Server) submitMessageWithOptions(
 		base = context.Background()
 	}
 	runCtx, runCancel := context.WithCancel(base)
+	if opts.Model.Model != "" {
+		runCtx = runner.WithTurnModel(runCtx, opts.Model)
+	}
 	eng.emu.Lock()
 	eng.runGen++
 	gen := eng.runGen

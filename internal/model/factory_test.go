@@ -22,6 +22,25 @@ func (s *stubModel) WithTools(_ []*schema.ToolInfo) (einomodel.ToolCallingChatMo
 	return s, nil
 }
 
+func TestBoundModelFactory(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cm := &stubModel{id: "pinned"}
+	cfg := &config.Config{Model: "pinned/name", SmallModel: "different/small"}
+	f := NewBoundModelFactory(cfg, cm)
+	f.SetExternalModelResolver(func(context.Context, string, string) (*ExternalModel, error) {
+		t.Fatal("bound delegation must not contact another resolver")
+		return nil, nil
+	})
+	for _, ref := range []string{"", SmallModelAlias, cfg.Model} {
+		if m, err := f.GetModel(t.Context(), ref); err != nil || m != cm {
+			t.Errorf("ref %q returned %v, %v", ref, m, err)
+		}
+	}
+	if _, err := f.GetModel(t.Context(), "different/small"); err == nil || f.ResolveRef("small") != "" {
+		t.Fatal("delegated calls must honor the automation target")
+	}
+}
+
 func TestParseProviderModel(t *testing.T) {
 	tests := []struct {
 		input    string

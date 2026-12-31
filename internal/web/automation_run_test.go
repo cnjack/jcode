@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	internalagent "github.com/cnjack/jcode/internal/agent"
 	"github.com/cnjack/jcode/internal/automation"
+	"github.com/cnjack/jcode/internal/config"
 	"github.com/cnjack/jcode/internal/session"
 )
 
@@ -95,7 +97,7 @@ func TestAutomationEngineRegisteredOnceAndReclaimed(t *testing.T) {
 }
 
 func TestBootstrapEngineCarriesConversationAutomationBuilder(t *testing.T) {
-	build := func() (*adk.ChatModelAgent, error) { return nil, nil }
+	build := func(*config.Config, string, string) (*adk.ChatModelAgent, error) { return nil, nil }
 	s := NewServer(&ServerConfig{RebuildForAutomation: build})
 	if s.Engine == nil || s.rebuildForAutomation == nil {
 		t.Fatal("bootstrap engine lost RebuildForAutomation")
@@ -126,6 +128,7 @@ func TestAutomationRunModeForcesUnattendedTriggersToFullAccess(t *testing.T) {
 
 func TestConversationAutomationContinuesOwnerHistory(t *testing.T) {
 	s := stubFactoryServer(t)
+	setupAutomationModels(t)
 	project := t.TempDir()
 	eng, err := s.buildLocalEngine("owner-session", project, "approval")
 	if err != nil {
@@ -148,8 +151,9 @@ func TestConversationAutomationContinuesOwnerHistory(t *testing.T) {
 	}
 	eng.emu.Lock()
 	eng.agent = ag
+	eng.providerName, eng.modelName = "foreground", "working"
 	eng.emu.Unlock()
-	eng.rebuildForAutomation = func() (*adk.ChatModelAgent, error) { return ag, nil }
+	eng.rebuildForAutomation = func(*config.Config, string, string) (*adk.ChatModelAgent, error) { return ag, nil }
 
 	a := &automation.Automation{
 		ID: "automation-1", Name: "Continue", Prompt: "check CPU now", ProjectPath: project,
@@ -187,5 +191,72 @@ func TestConversationAutomationContinuesOwnerHistory(t *testing.T) {
 	last := history[len(history)-1]
 	if last.Role != schema.User || !strings.Contains(last.Content, "<automation-fire") || !strings.Contains(last.Content, "check CPU now") {
 		t.Fatalf("automation fire was not injected as the latest user message: %+v", last)
+	}
+}
+
+// A stale provider selection must never send the prompt to the working
+// foreground agent, including on an already hydrated owner conversation.
+func TestUnavailableAutomationCannotUseForegroundModel(t *testing.T) {
+	for _, policy := range []automation.ContextPolicy{automation.ContextConversation, automation.ContextIsolated} {
+		t.Run(string(policy), func(t *testing.T) {
+			s := stubFactoryServer(t)
+			setupAutomationModels(t)
+			project := t.TempDir()
+			m := &conversationAutomationModel{}
+			ag, err := internalagent.NewAgent(t.Context(), m, nil, "system", nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			factory := s.newEngine
+			s.newEngine = func(id, pwd, mode string) (*EngineConfig, error) {
+				ec, err := factory(id, pwd, mode)
+				if err != nil {
+					return nil, err
+				}
+				ec.ProviderName, ec.ModelName = "foreground", "working"
+				ec.EventHandler = ec.Handler
+				ec.Agent = ag
+				ec.CreateAgent = func(string, string) (*adk.ChatModelAgent, error) {
+					return nil, errors.New("invalid token DO-NOT-PERSIST")
+				}
+				ec.RebuildForAutomation = func(*config.Config, string, string) (*adk.ChatModelAgent, error) { return ag, nil }
+				return ec, nil
+			}
+			a := &automation.Automation{ID: "pin", ProjectPath: project, Prompt: "only for the selected provider", Provider: "gone", Model: "pinned", ContextPolicy: policy, Trigger: automation.Trigger{Type: automation.TriggerManual}}
+			if policy == automation.ContextConversation {
+				a.OwnerSessionID = "owner"
+				eng, err := s.buildLocalEngine(a.OwnerSessionID, project, "approval")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(eng.teardown)
+				eng.recorder.RecordUser("previous")
+				eng.history = []adk.Message{schema.UserMessage("previous")}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			_, err = s.runAutomation(ctx, a, automation.KindManual)
+			if err == nil || len(m.snapshot()) != 0 {
+				t.Fatalf("unexpected fallback to foreground: err=%v requests=%d", err, len(m.snapshot()))
+			}
+			if strings.Contains(err.Error(), "DO-NOT-PERSIST") {
+				t.Fatal("credential detail escaped into automation state")
+			}
+			if policy == automation.ContextConversation {
+				eng := s.resolveEngine(a.OwnerSessionID)
+				if eng == nil || eng.running.Load() || len(eng.history) != 1 || eng.agent != ag {
+					t.Fatal("owner was changed by the failed automation")
+				}
+			} else if len(s.tasks) != 0 {
+				t.Fatal("orphan automation engine")
+			}
+		})
+	}
+}
+
+func setupAutomationModels(t *testing.T) {
+	t.Helper()
+	if err := config.SaveConfig(&config.Config{Model: "foreground/working", Providers: map[string]*config.ProviderConfig{"foreground": {Models: []string{"working"}}, "pinned": {Models: []string{"target"}}}}); err != nil {
+		t.Fatal(err)
 	}
 }

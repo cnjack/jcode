@@ -14,7 +14,7 @@
  * No Redux — the view is self-contained and fetches via the api client.
  */
 
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import {
@@ -47,22 +47,32 @@ import type {
 } from '../lib/automation'
 import type { ProjectInfo, TaskItem } from '../lib/types'
 import { SelectMenu } from './SelectMenu'
+import { AutomationModelFields, type ModelChoice } from './AutomationModelFields'
 
 // ─── Local helpers ───────────────────────────────────────────────────────────
 
 type View = 'list' | 'templates'
 type StatusFilter = 'all' | 'success' | 'failed'
-type CardState = 'running' | 'error' | 'success' | 'paused'
+type CardState = 'running' | 'error' | 'success' | 'paused' | 'idle'
 type FormTrigger = 'manual' | 'hourly' | 'daily' | 'weekly' | 'once' | 'cron'
 
 const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const
 
 function cardState(a: AutomationItem): CardState {
-  if (!a.enabled) return 'paused'
   const s = a.state.last_status
   if (s === 'running') return 'running'
-  if (s === 'error') return 'error'
-  return 'success'
+  if (s === 'error' || s === 'interrupted' || s === 'skipped') return 'error'
+  if (!a.enabled) return 'paused'
+  return s === 'success' ? 'success' : 'idle'
+}
+
+function lastErrorLabel(a: AutomationItem, t: TFunction) {
+  switch (a.state.last_error_code) {
+    case 'model_auth': return t('automations.routing.auth')
+    case 'model_setup':
+    case 'model_unavailable': return t('automations.routing.failed')
+    default: return a.state.last_error
+  }
 }
 
 function isRunning(a: AutomationItem): boolean {
@@ -260,6 +270,7 @@ interface EditorState {
 }
 
 interface FormValues {
+  choice: ModelChoice
   name: string
   trigger: FormTrigger
   hour: number
@@ -296,7 +307,9 @@ function applyTrigger(trig: AutomationTrigger, base: FormValues): FormValues {
 }
 
 function buildForm(editing: AutomationItem | null, prefill: Partial<AutomationCreate> | null): FormValues {
+  const saved = editing ?? prefill
   const blank: FormValues = {
+    choice: { provider: saved?.provider || '', model: saved?.model || '', fallback_model: saved?.fallback_model || '' },
     name: '',
     trigger: 'daily',
     hour: 9,
@@ -358,6 +371,7 @@ function buildPayload(form: FormValues, runNow: boolean): AutomationCreate {
   // A scheduled automation runs unattended, so it must auto-approve.
   if (form.trigger !== 'manual') mode = 'full_access'
   return {
+    ...form.choice,
     name: form.name.trim(),
     prompt: form.prompt.trim(),
     trigger,
@@ -381,7 +395,7 @@ function AutomationEditor({
   conversations: TaskItem[]
   onOpenConversation?: (conversation: TaskItem) => void
   onClose: () => void
-  onSaved: () => void
+  onSaved: (runNow: boolean) => void
 }) {
   const { t } = useTranslation()
   const editing = state.editing
@@ -403,6 +417,15 @@ function AutomationEditor({
   const showOnceAt = form.trigger === 'once'
   const showCronExpr = form.trigger === 'cron'
   const conversationBound = editing?.context_policy === 'conversation'
+  // The local routing check needs no prompt, name, schedule time or history.
+  const preview = useMemo<AutomationCreate>(() => ({
+    ...form.choice,
+    trigger: { type: isSchedule ? 'schedule' : 'manual' },
+    mode: form.mode,
+    project_path: form.projectPath,
+    context_policy: conversationBound ? 'conversation' : 'isolated',
+    owner_session_id: form.ownerSessionID,
+  }), [form.choice, isSchedule, form.mode, form.projectPath, conversationBound, form.ownerSessionID])
   const selectableConversations = useMemo(() => {
     const available = conversations.filter(
       (conversation) => !conversation.archived || conversation.uuid === form.ownerSessionID,
@@ -482,6 +505,10 @@ function AutomationEditor({
     }
     setSaving(true)
     try {
+      if (!editing || editing.provider !== (form.choice.provider || undefined) ||
+          editing.model !== (form.choice.model || undefined) || editing.fallback_model !== (form.choice.fallback_model || undefined)) {
+        await api.automationPreview(preview)
+      }
       const payload = buildPayload(form, runNow)
       if (editing) {
         const patch = { ...payload } as Partial<Automation> & { project_path?: string }
@@ -493,7 +520,7 @@ function AutomationEditor({
       } else {
         await api.automationCreate(payload)
       }
-      onSaved()
+      onSaved(runNow)
       onClose()
     } catch (e) {
       setError(e instanceof Error ? e.message : t('automations.editor.errSave'))
@@ -536,7 +563,7 @@ function AutomationEditor({
           </button>
         </header>
 
-        <div className="flex flex-col gap-[14px] px-5 pb-4">
+        <div className="flex min-h-0 flex-col gap-[14px] overflow-y-auto px-5 pb-4 [&>*]:shrink-0">
           <label className="flex flex-1 flex-col gap-1.5">
             <span className="text-xs font-semibold text-[var(--color-foreground)]">{t('automations.editor.name')}</span>
             <input
@@ -718,7 +745,7 @@ function AutomationEditor({
             )}
           </div>
 
-          {!isSchedule ? (
+          {!isSchedule && !conversationBound ? (
             <div className="flex flex-1 flex-col gap-1.5">
               <span className="text-xs font-semibold text-[var(--color-foreground)]">{t('automations.editor.mode')}</span>
               <SelectMenu
@@ -734,7 +761,8 @@ function AutomationEditor({
             </div>
           ) : null}
 
-          <label className="flex flex-1 flex-col gap-1.5">
+          <AutomationModelFields value={form.choice} onChange={(choice) => update('choice', choice)} preview={preview} />
+          <label className="flex flex-col gap-1.5">
             <span className="text-xs font-semibold text-[var(--color-foreground)]">{t('automations.editor.prompt')}</span>
             <textarea
               value={form.prompt}
@@ -750,7 +778,7 @@ function AutomationEditor({
 
         <footer className="flex items-center justify-between gap-3 rounded-b-[var(--radius-2xl)] border-t border-[var(--color-border)] bg-[var(--color-muted)] px-5 py-3">
           <span className="min-w-0 flex-1 text-[11px] text-[var(--color-muted-foreground)]">
-            {t('automations.editor.footerHint')}
+            {!editing && t('automations.editor.footerHint')}
           </span>
           <div className="flex flex-shrink-0 gap-2">
             <button
@@ -806,17 +834,76 @@ export function AutomationsView({
   const [search, setSearch] = useState('')
 
   const [editor, setEditor] = useState<EditorState | null>(null)
+  const refreshRevision = useRef(0)
+  const checkStartedRun = useRef(false)
 
   async function fetchAll() {
+    const revision = ++refreshRevision.current
     const [autoList, runList, conversationList] = await Promise.all([
       api.automations(),
       api.automationRuns(),
       api.tasks().catch(() => [] as TaskItem[]),
     ])
+    if (revision !== refreshRevision.current) return
     setItems(autoList)
     setRuns(runList)
     setConversations(conversationList)
   }
+
+  // A 202 may arrive before the scheduler claims the run. Refresh once
+  // after a start, then only while running or while a schedule is armed.
+  // Hidden windows and idle manual lists do no background polling.
+  useEffect(() => {
+    if (view !== 'list' || editor) return
+    const running = checkStartedRun.current || items.some(isRunning)
+    const scheduled = items.some((a) => a.enabled && a.trigger.type !== 'manual')
+    if (!running && !scheduled) return
+    let disposed = false
+    let inFlight = false
+    let timer: ReturnType<typeof setTimeout>
+    const revision = refreshRevision.current
+    const schedule = () => {
+      if (!disposed && !document.hidden) timer = setTimeout(refresh, running ? 1200 : 30000)
+    }
+    async function refresh() {
+      clearTimeout(timer)
+      if (inFlight || disposed || document.hidden) return
+      inFlight = true
+      try {
+        const next = await api.automations()
+        if (disposed || refreshRevision.current !== revision) return
+        const changed = checkStartedRun.current || next.length !== items.length || next.some((a, i) => {
+          const prev = items[i]
+          return a.id !== prev?.id || a.updated_at !== prev.updated_at || a.enabled !== prev.enabled ||
+            a.state.last_status !== prev.state.last_status || a.state.last_run_at !== prev.state.last_run_at ||
+            a.state.next_run_at !== prev.state.next_run_at
+        })
+        if (changed) {
+          const recent = await api.automationRuns().catch(() => null)
+          if (disposed || refreshRevision.current !== revision) return
+          checkStartedRun.current = false
+          setItems(next)
+          if (recent) setRuns(recent)
+        }
+      } catch {
+        // Keep the last visible status through a temporary disconnect.
+      } finally {
+        inFlight = false
+        schedule()
+      }
+    }
+    const onVisibility = () => {
+      clearTimeout(timer)
+      if (!document.hidden) void refresh()
+    }
+    schedule()
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      disposed = true
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [items, view, editor])
 
   useEffect(() => {
     let cancelled = false
@@ -883,6 +970,7 @@ export function AutomationsView({
   }
   async function runNow(id: string) {
     await api.automationRunNow(id).catch(() => {})
+    checkStartedRun.current = true
     await fetchAll()
   }
 
@@ -999,7 +1087,7 @@ export function AutomationsView({
                             <span className="truncate text-sm font-semibold">{a.name}</span>
                             <CadenceChip a={a} />
                           </div>
-                          {cs !== 'paused' && <StatusChip state={cs} />}
+                          {cs !== 'paused' && cs !== 'idle' && <StatusChip state={cs} />}
                         </div>
 
                         <p className="line-clamp-2 min-h-[2.6em] text-[12.5px] leading-relaxed text-[var(--color-muted-foreground)]">
@@ -1046,6 +1134,23 @@ export function AutomationsView({
                             {nextRunLabel(a, t)}
                           </span>
 
+                          {a.state.last_target && (
+                            <>
+                              <span className="font-mono text-[9.5px] font-semibold uppercase tracking-[0.06em] text-[var(--color-muted-foreground)]">
+                                {t('automations.routing.last')}
+                              </span>
+                              <span className="text-xs [overflow-wrap:anywhere]">
+                                {a.state.last_target.source === 'fallback' && t('automations.routing.usingFallback') + ' · '}
+                                {a.state.last_target.provider}/{a.state.last_target.model}
+                              </span>
+                            </>
+                          )}
+                          {a.state.last_error && (
+                            <p className="col-span-2 text-xs leading-relaxed text-[var(--color-error-fg)] [overflow-wrap:anywhere]">
+                              {lastErrorLabel(a, t)}{' '}
+                              <button type="button" onClick={() => editAutomation(a)} className="underline">{t('common.edit')}</button>
+                            </p>
+                          )}
                           <div className="col-span-2 mt-1 flex items-center gap-0.5">
                             <button
                               type="button"
@@ -1172,6 +1277,7 @@ export function AutomationsView({
                                 </span>
                               )}
                             </div>
+                            {r.model && <span className="truncate text-[11px] text-[var(--color-muted-foreground)]">{r.provider}/{r.model}</span>}
                             {r.error_reason && (
                               <span className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--color-error-fg)]">
                                 {r.error_reason}
@@ -1232,7 +1338,8 @@ export function AutomationsView({
           conversations={conversations}
           onOpenConversation={onOpenConversation}
           onClose={() => setEditor(null)}
-          onSaved={() => {
+          onSaved={(runNow) => {
+            checkStartedRun.current = runNow
             void fetchAll()
           }}
         />

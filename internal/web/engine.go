@@ -115,10 +115,9 @@ type Engine struct {
 	// a model or mode switch rebuilds only this task's agent.
 	createAgent    func(providerName, modelName string) (*adk.ChatModelAgent, error)
 	rebuildForMode func(planMode bool) (*adk.ChatModelAgent, error)
-	// rebuildForAutomation builds a full-access agent over this conversation's
-	// current model/context with unattended-only tools. It does not publish the
-	// candidate as the conversation's interactive agent.
-	rebuildForAutomation func() (*adk.ChatModelAgent, error)
+	// rebuildForAutomation builds a single run from its validated model
+	// snapshot. It does not replace a conversation's interactive agent.
+	rebuildForAutomation automationBuilder
 	rebuildForRole       func(roleName, providerName, modelName string) (*AgentRoleBuild, error)
 
 	// pumpCancel stops this engine's event-forwarding goroutine on teardown.
@@ -155,7 +154,7 @@ type EngineConfig struct {
 	ToolSearchStats      func() ToolSearchCounts
 	CreateAgent          func(providerName, modelName string) (*adk.ChatModelAgent, error)
 	RebuildForMode       func(planMode bool) (*adk.ChatModelAgent, error)
-	RebuildForAutomation func() (*adk.ChatModelAgent, error)
+	RebuildForAutomation automationBuilder
 	RebuildForRole       func(roleName, providerName, modelName string) (*AgentRoleBuild, error)
 	FlowLoader           *flow.Loader
 	// RecorderInit decorates recorders this engine creates AFTER build (lazy

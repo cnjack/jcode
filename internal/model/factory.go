@@ -31,6 +31,7 @@ type ModelFactory struct {
 	fallback einomodel.ToolCallingChatModel
 	registry *ModelRegistry
 	external ExternalModelResolver
+	bound    bool
 }
 
 func (f *ModelFactory) SetExternalModelResolver(resolver ExternalModelResolver) {
@@ -49,6 +50,15 @@ func NewModelFactory(cfg *config.Config, fallback einomodel.ToolCallingChatModel
 	}
 }
 
+// NewBoundModelFactory keeps all delegated calls on the model selected for
+// an automation. Neither a role override nor the global small model may send
+// that task's content to another provider.
+func NewBoundModelFactory(cfg *config.Config, cm einomodel.ToolCallingChatModel) *ModelFactory {
+	f := NewModelFactory(cfg, cm)
+	f.bound = true
+	return f
+}
+
 // Registry returns the underlying ModelRegistry for metadata lookups.
 func (f *ModelFactory) Registry() *ModelRegistry {
 	return f.registry
@@ -65,7 +75,7 @@ const SmallModelAlias = "small"
 // or "" when unset. Used by tool builders to decide whether to advertise the
 // "small" alias.
 func (f *ModelFactory) SmallModelRef() string {
-	if f.cfg == nil {
+	if f.cfg == nil || f.bound {
 		return ""
 	}
 	return f.cfg.SmallModel
@@ -89,6 +99,12 @@ func (f *ModelFactory) ResolveRef(providerModel string) string {
 // a config typo must not fail every delegated task. Direct (non-alias) refs
 // keep hard errors so caller typos surface.
 func (f *ModelFactory) GetModel(ctx context.Context, providerModel string) (einomodel.ToolCallingChatModel, error) {
+	if f.bound {
+		if providerModel == "" || providerModel == SmallModelAlias || (f.cfg != nil && providerModel == f.cfg.Model) {
+			return f.fallback, nil
+		}
+		return nil, fmt.Errorf("automation is limited to its selected model; omit the model override")
+	}
 	if providerModel == SmallModelAlias {
 		resolved := f.ResolveRef(providerModel)
 		if resolved == "" {

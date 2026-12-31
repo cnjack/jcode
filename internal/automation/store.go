@@ -484,6 +484,8 @@ func (s *Store) TryMarkRunning(id string) (bool, error) {
 			st = &cp
 		}
 		st.LastStatus = StatusRunning
+		st.LastTarget = nil
+		st.LastErrorCode = ""
 		st.LastError = ""
 		st.LastRunAt = nowFunc().Format(time.RFC3339)
 		s.state[id] = st
@@ -528,6 +530,8 @@ func (s *Store) TryClaimScheduledOnce(id, expectedAt string) (*Automation, bool,
 			st = &cp
 		}
 		st.LastStatus = StatusRunning
+		st.LastTarget = nil
+		st.LastErrorCode = ""
 		st.LastError = ""
 		st.LastRunAt = now
 		st.LastFiredSlot = SlotKey(at)

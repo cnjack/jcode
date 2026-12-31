@@ -177,6 +177,24 @@ is unset nothing changes: subagents inherit the parent model and titles stay
 truncated. `jcode doctor` probes small-model connectivity alongside the
 primary model.
 
+## Choosing an automation model
+
+In **Automations → Edit → Run model**, select what may receive the task.
+
+| Selection | What happens at run time |
+| --- | --- |
+| Follow current model | An isolated task uses the current foreground model. A conversation task follows its own conversation. |
+| Small model | Uses `small_model` when locally available. An unset or missing alias follows the same inheritance rules. |
+| A specific provider and model | A missing selection stops the run. Restore the provider or edit the task, then choose **Run now**. |
+| A specific model with a backup | Only a missing local selection permits the named backup. A sign-in failure, build failure or request error stops the run without switching providers. |
+
+Expand the model summary to check the effective model and mode. This local check
+sends no prompt. Cloud availability and account access are verified at execution.
+Scheduled and conversation runs use full access. Manual isolated runs respect
+their mode. Summaries and delegated calls stay on the selected model, titles
+stay local, and no separate AI reviewer receives the prompt. Check **Last model**
+and the status on the automation card after a run.
+
 ## Reasoning & Extended Thinking
 
 For reasoning-capable models, jcode can control thinking depth via the OpenAI-compatible `reasoning_effort` parameter. Set it per provider in `~/.jcode/config.json`:

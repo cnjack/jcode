@@ -28,6 +28,7 @@ export interface Automation {
   mode: string
   provider?: string
   model?: string
+  fallback_model?: string
   run_in_cloud: boolean
   enabled: boolean
   source: string
@@ -35,10 +36,20 @@ export interface Automation {
   updated_at: string
 }
 
+export interface AutomationTarget {
+  provider: string
+  model: string
+  source: 'inherit' | 'pinned' | 'small' | 'small_inherit' | 'fallback'
+  mode: string
+  cloud?: boolean
+}
+
 export interface AutomationRunState {
+  last_target?: AutomationTarget
   last_run_at?: string
   last_status?: string
   last_error?: string
+  last_error_code?: string
   last_session_id?: string
   next_run_at?: string
 }
@@ -51,6 +62,8 @@ export interface AutomationItem extends Automation {
 }
 
 export interface AutomationRun {
+  provider?: string
+  model?: string
   session_id: string
   automation_id: string
   title: string

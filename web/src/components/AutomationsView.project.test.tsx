@@ -13,6 +13,9 @@ vi.mock('../lib/api', async (importOriginal) => {
     api: {
       ...actual.api,
       automations: vi.fn(),
+      automationPreview: vi.fn(),
+      automationRunNow: vi.fn(),
+      models: vi.fn(),
       automationRuns: vi.fn(),
       automationTemplates: vi.fn(),
       automationUpdate: vi.fn(),
@@ -65,6 +68,17 @@ beforeEach(async () => {
   cleanup()
   await i18n.changeLanguage('en')
   vi.mocked(api.automations).mockReset()
+  vi.mocked(api.models).mockReset().mockResolvedValue({
+    current: { provider: 'foreground', model: 'main' },
+    current_image: { provider: '', model: '' },
+    providers: [{ id: 'custom', kind: 'custom', name: 'Custom', source: 'desktop', models: [
+      { id: 'lab/test', name: 'Test', enabled: true, tool_call: true },
+      { id: 'hidden', name: 'Hidden', enabled: false, tool_call: true },
+    ] }],
+  })
+  vi.mocked(api.automationPreview).mockReset().mockResolvedValue({
+    provider: 'foreground', model: 'main', source: 'inherit', mode: 'full_access',
+  })
   vi.mocked(api.automationRuns).mockReset()
   vi.mocked(api.automationTemplates).mockReset()
   vi.mocked(api.automationUpdate).mockReset()
@@ -79,6 +93,59 @@ beforeEach(async () => {
     { path: '/tmp/.jcode/workspace/2026-09-04-006', workspace_kind: 'scratch' },
   ])
   vi.mocked(api.tasks).mockResolvedValue([])
+})
+
+describe('Automation model choice', () => {
+  it('refreshes an accepted manual run even when the claim happened after 202', async () => {
+    const item = automation({ trigger: { type: 'manual' } })
+    vi.mocked(api.automationRunNow).mockResolvedValue({status:'started'})
+    vi.mocked(api.automations).mockResolvedValueOnce([item]).mockResolvedValueOnce([item])
+      .mockResolvedValue([{ ...item, state: { last_status: 'error', last_error: 'failed', last_error_code: 'model_unavailable' } }])
+    render(<AutomationsView />)
+    await screen.findByText('CPU check')
+    expect(screen.queryByText('Ran ok')).toBeNull()
+    fireEvent.click(screen.getByTitle('Run now'))
+    await screen.findByText(/Check the model/, {}, { timeout: 3500 })
+    expect(api.automationRunNow).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves a missing pin on edit and reports its actual last target and error', async () => {
+    vi.mocked(api.automations).mockResolvedValue([automation({
+      provider: 'old', model: 'unlisted',
+      state: { last_status: 'error', last_error: 'Check your provider',
+        last_target: { provider: 'old', model: 'unlisted', source: 'pinned', mode: 'plan' } },
+    })])
+    vi.mocked(api.automationPreview).mockRejectedValue(new Error('unavailable'))
+    render(<AutomationsView />)
+    await screen.findByText(/Check your provider/)
+    expect(screen.getByText('old/unlisted')).toBeTruthy()
+    fireEvent.click(screen.getByTitle('Edit'))
+    const dialog = within(screen.getByRole('dialog'))
+    await dialog.findByText(/Check the model/)
+    expect(dialog.getByRole('button', { name: 'Run model' }).textContent).toContain('old/unlisted')
+    expect(vi.mocked(api.automationPreview).mock.calls[0][0]).not.toHaveProperty('prompt')
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.automationUpdate).toHaveBeenCalledWith('auto-1',
+      expect.objectContaining({ provider: 'old', model: 'unlisted', fallback_model: '' })))
+  })
+
+  it('offers only enabled models, handles nested model IDs and clears stale fallback permission', async () => {
+    vi.mocked(api.automations).mockResolvedValue([automation({
+      provider: 'old', model: 'unlisted', fallback_model: 'backup/other',
+    })])
+    render(<AutomationsView />)
+    await screen.findByText('CPU check')
+    fireEvent.click(screen.getByTitle('Edit'))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Run model' }))
+    const option = await dialog.findByRole('option', { name: 'custom/lab/test' })
+    expect(dialog.queryByRole('option', { name: /hidden/ })).toBeNull()
+    fireEvent.click(option)
+    expect(dialog.getByRole('button', { name: 'If missing from settings' }).textContent).toBe('Stop and report')
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(api.automationUpdate).toHaveBeenCalledWith('auto-1',
+      expect.objectContaining({ provider: 'custom', model: 'lab/test', fallback_model: '' })))
+  })
 })
 
 describe('Automation project field', () => {

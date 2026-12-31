@@ -41,6 +41,9 @@ func TestValidateAutomation_Rejections(t *testing.T) {
 		{"relative project", func(a *Automation) { a.ProjectPath = "relative/dir" }},
 		{"dot project", func(a *Automation) { a.ProjectPath = "." }},
 		{"bad mode", func(a *Automation) { a.Mode = "yolo" }},
+		{"implicit fallback", func(a *Automation) { a.FallbackModel = "p/m" }},
+		{"alias fallback", func(a *Automation) { a.Provider, a.Model, a.FallbackModel = "p", "m", "small" }},
+		{"same fallback", func(a *Automation) { a.Provider, a.Model, a.FallbackModel = "p", "m", "p/m" }},
 		{"bad context policy", func(a *Automation) { a.ContextPolicy = "shared" }},
 		{"conversation missing owner", func(a *Automation) { a.ContextPolicy = ContextConversation }},
 		{"isolated with owner", func(a *Automation) {
