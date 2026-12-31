@@ -15,6 +15,7 @@ import (
 	"github.com/cnjack/jcode/internal/config"
 	internalmodel "github.com/cnjack/jcode/internal/model"
 	"github.com/cnjack/jcode/internal/tools"
+	"github.com/cnjack/jcode/internal/usage"
 )
 
 // WebEvent is an event sent from the agent to web clients.
@@ -1106,6 +1107,10 @@ func (h *WebHandler) OnAgentDone(err error) {
 			Kind: remoteErr.Kind, Phase: string(remoteErr.Phase),
 			Retryable: &retryable,
 		})
+		return
+	}
+	if errors.Is(err, usage.ErrLimit) {
+		h.emit("agent_done", WebDoneData{Error: usage.LimitHelp, Code: "session_budget", ErrorKind: "budget"})
 		return
 	}
 	// Raw run errors (eino NodeRunError wrapping go-openai API errors) are too

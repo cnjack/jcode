@@ -44,6 +44,7 @@ import (
 	"github.com/cnjack/jcode/internal/toolpolicy"
 	"github.com/cnjack/jcode/internal/tools"
 	"github.com/cnjack/jcode/internal/tui"
+	"github.com/cnjack/jcode/internal/usage"
 	util "github.com/cnjack/jcode/internal/util"
 )
 
@@ -1060,6 +1061,7 @@ func (s *interactiveState) handleCompact() {
 	compactCtx := s.ctx
 	if s.rec != nil && s.rec.UUID() != "" {
 		compactCtx = internalmodel.WithProviderSessionID(compactCtx, s.rec.UUID())
+		compactCtx = usage.WithLedger(compactCtx, s.rec.UsageLedger(), "", s.env.GoalStore.BindTokenRecorder)
 	}
 	provider, model := s.activeProvider, s.activeModel
 	if provider == "" || model == "" {

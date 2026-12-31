@@ -1610,9 +1610,11 @@ export function ChatInput({
                     </svg>
                     <span className="jcode-product-composer-context-label tabular-nums">{tokenPct}%</span>
                     </>}
+                    {host.spending?.label && <span className="hidden tabular-nums sm:inline">{host.spending.label}</span>}
                   </button>
                   {showContextPopup && (
                     <ContextCapacityPopup
+                      spending={host.spending?.details}
                       strings={strings}
                       loading={taskStatsLoading}
                       stats={taskStats}
@@ -1999,6 +2001,7 @@ export function ChatInput({
 // ─── Context capacity popup ─────────────────────────────────────────────────
 
 function ContextCapacityPopup({
+  spending,
   strings,
   loading,
   stats,
@@ -2013,6 +2016,7 @@ function ContextCapacityPopup({
   strings: ProductComposerStrings
   loading: boolean
   stats: TaskStats | null
+  spending?: ReactNode
   total: number
   limit: number
   prompt: number
@@ -2077,6 +2081,7 @@ function ContextCapacityPopup({
           ))}
         </div>
       )}
+      {spending}
       {!loading && checkpoint && (
         <div className="mt-2 space-y-1 border-t border-[var(--color-border)] pt-2 text-[11px] text-[var(--color-foreground)]">
           <div>{strings.contextCheckpoint} {checkpoint.through}</div>

@@ -10,6 +10,7 @@
 
 import { createElement, useMemo, useSyncExternalStore } from 'react'
 import { outbox } from './outbox'
+import { useSessionSpending } from '../components/SessionSpending'
 import { DeliveryQueue } from '../components/DeliveryQueue'
 import { useTranslation } from 'react-i18next'
 import type { ProductComposerHost, ProductComposerStrings } from 'jcode-ui/product'
@@ -380,6 +381,7 @@ export function useProductComposerHost(): ProductComposerHost {
   const running = useAppSelector((s) => s.chat.isRunning)
   const { scope, queues } = useSyncExternalStore(outbox.subscribe, outbox.getSnapshot)
   const queue = queues.get(sessionId)
+  const spending = useSessionSpending(hasMessages ? sessionId : '')
   const delivery = useMemo<NonNullable<ProductComposerHost['delivery']>>(() => ({
     scope,
     hasNext: !!queue && !queue.paused && queue.items.some(item => item.state !== 'draft'),
@@ -393,6 +395,7 @@ export function useProductComposerHost(): ProductComposerHost {
   return useMemo(
     () => ({
       delivery,
+      spending,
       providerName,
       modelName,
       mode,
@@ -420,7 +423,7 @@ export function useProductComposerHost(): ProductComposerHost {
     [
       providerName, modelName, mode, providers, favoriteModels, recentModels,
       imageSupport, effortOverrides, agents, agentName, slashCommands, hasMessages, goalArmed,
-      delivery, sessionId, projectPath, workspaceKind, tasks, strings,
+      delivery, spending, sessionId, projectPath, workspaceKind, tasks, strings,
     ],
   )
 }

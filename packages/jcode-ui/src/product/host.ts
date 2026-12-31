@@ -131,6 +131,8 @@ export interface ProductComposerHost {
   // ── Chat actions ──────────────────────────────────────────────────────────
   setGoalArmed: (armed: boolean) => void
   /** Context-capacity popup data; null when unavailable. */
+  /** Optional session accounting alongside the context window. */
+  spending?: { label?: string; details: ReactNode }
   fetchTaskStats: (sessionId: string) => Promise<TaskStats | null>
 
   // ── Workspace actions ─────────────────────────────────────────────────────

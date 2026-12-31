@@ -251,3 +251,55 @@ func TestTaskStatsIncludesOnlyValidatedCheckpointMetadataOnDemand(t *testing.T) 
 		}
 	}
 }
+
+func TestSessionBudgetScopesAndValidation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s, a, b := newTaskScopedControlServer(t)
+	for _, e := range []*Engine{a, b} {
+		rec, err := session.NewRecorder(e.pwd, e.providerName, e.modelName)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.SetUUID(e.taskID)
+		t.Cleanup(rec.Close)
+		e.recorder = rec
+	}
+	request := func(id, body string, want int) usage.Summary {
+		t.Helper()
+		method := http.MethodPatch
+		if body == "" {
+			method = http.MethodGet
+		}
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, "/api/tasks/"+id+"/budget", strings.NewReader(body))
+		req.SetPathValue("id", id)
+		s.handleSessionBudget(rec, req)
+		if rec.Code != want || rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s %s: %d %s", id, body, rec.Code, rec.Body.String())
+		}
+		var data usage.Summary
+		if want == 200 {
+			if err := json.Unmarshal(rec.Body.Bytes(), &data); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return data
+	}
+	request("missing", `{"limit":5}`, 404)
+	request(a.taskID, `{"limit":12345}`, 200)
+	for _, bad := range []string{`{}`, `{"limit":-1}`, `{"limit":null}`, `{"limit":1.5}`, `{"limit":9007199254740992}`, `{"limit":5,"session":"task-b"}`, `{"limit":0}{}`} {
+		request(a.taskID, bad, 400)
+	}
+	if request(a.taskID, "", 200).Limit != 12345 || request(b.taskID, "", 200).Limit != 0 {
+		t.Fatal("budget crossed sessions or accepted an invalid update")
+	}
+	request(a.taskID, `{"limit":0}`, 200)
+	if request(a.taskID, "", 200).Limit != 0 {
+		t.Fatal("failed to clear cap")
+	}
+	a.recorder.SetUUID("different")
+	request(a.taskID, `{"limit":1}`, 404)
+	if a.recorder.UsageLedgerFor(a.taskID) != nil || a.recorder.UsageLedger().Snapshot().Limit != 0 {
+		t.Fatal("stale request followed recorder switch")
+	}
+}

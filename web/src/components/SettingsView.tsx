@@ -55,6 +55,7 @@ import {
   CloudIcon,
   PhotoIcon,
 } from '@heroicons/react/24/outline'
+import { SpendingTotals } from './SessionSpending'
 import { useTranslation } from 'react-i18next'
 import { useAppDispatch, useAppSelector } from '../app/hooks'
 import { uiActions, modelActions, loadConfig, loadModels, type SettingsTab } from '../app/store'
@@ -5234,6 +5235,7 @@ function UsageTab() {
 
       <section className={US_PANEL}>
         <div className={US_PANEL_TITLE}>{t('settings.usageStats.tokenBreakdown')}</div>
+        {stats.spending && <SpendingTotals data={stats.spending} />}
         <div className="mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
           <MiniStat label={t('settings.usageStats.promptTokens')} value={fmtCompact(totals.prompt_tokens)} />
           <MiniStat label={t('settings.usageStats.cachedTokens')} value={fmtCompact(totals.cached_tokens)} />

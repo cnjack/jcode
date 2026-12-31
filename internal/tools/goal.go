@@ -53,7 +53,7 @@ func (g *Goal) clone() *Goal {
 type GoalStore struct {
 	mu        sync.RWMutex
 	goal      *Goal
-	tokenSeen int64 // last observed cumulative token total, for delta accounting
+	publishMu sync.Mutex // serialize snapshots from concurrent child settlements
 	OnUpdate  func(g *Goal)
 	nowFn     func() int64 // injectable clock for tests
 }
@@ -73,6 +73,13 @@ func (s *GoalStore) now() int64 {
 // fireUpdate invokes OnUpdate with a snapshot copy. Must be called without the lock held.
 func (s *GoalStore) fireUpdate(snapshot *Goal) {
 	if s.OnUpdate != nil {
+		s.publishMu.Lock()
+		defer s.publishMu.Unlock()
+		// Another worker may already have settled or closed this goal.
+		current := s.Get()
+		if (current == nil) != (snapshot == nil) || (snapshot != nil && *current != *snapshot) {
+			return
+		}
 		s.OnUpdate(snapshot)
 	}
 }
@@ -90,7 +97,6 @@ func (s *GoalStore) Set(objective string) *Goal {
 		UpdatedAt:  now,
 	}
 	s.goal = g
-	s.tokenSeen = 0
 	snap := g.clone()
 	s.mu.Unlock()
 	s.fireUpdate(snap)
@@ -102,7 +108,6 @@ func (s *GoalStore) Set(objective string) *Goal {
 func (s *GoalStore) Restore(g *Goal) {
 	s.mu.Lock()
 	s.goal = g.clone()
-	s.tokenSeen = 0
 	s.mu.Unlock()
 }
 
@@ -200,26 +205,46 @@ func (s *GoalStore) Clear() {
 	s.mu.Lock()
 	had := s.goal != nil
 	s.goal = nil
-	s.tokenSeen = 0
 	s.mu.Unlock()
 	if had {
 		s.fireUpdate(nil)
 	}
 }
 
-// RecordTokens feeds an observed cumulative token total into the goal's
-// informational usage counter. Only positive deltas are added (the context
-// total can shrink after summarization). Usage is display-only — goals are
-// bounded by the runner's turn cap, never by tokens.
-func (s *GoalStore) RecordTokens(cumulativeTotal int64) {
-	s.mu.Lock()
-	if s.goal != nil {
-		if delta := cumulativeTotal - s.tokenSeen; delta > 0 {
-			s.goal.TokensUsed += delta
-		}
+// BindTokenRecorder captures the active goal at admission. A late child
+// result must not debit a replacement goal, even with the same objective.
+func (s *GoalStore) BindTokenRecorder() func(int64) {
+	if s == nil {
+		return nil
 	}
-	s.tokenSeen = cumulativeTotal
-	s.mu.Unlock()
+	s.mu.RLock()
+	goal := s.goal
+	active := goal != nil && goal.Status == GoalActive
+	s.mu.RUnlock()
+	if !active {
+		return nil
+	}
+	return func(delta int64) {
+		if delta <= 0 {
+			return
+		}
+		s.mu.Lock()
+		if s.goal != goal {
+			s.mu.Unlock()
+			return
+		}
+		goal.TokensUsed += delta
+		snap := goal.clone()
+		s.mu.Unlock()
+		s.fireUpdate(snap)
+	}
+}
+
+// RecordTokens applies an immediate per-request delta.
+func (s *GoalStore) RecordTokens(delta int64) {
+	if record := s.BindTokenRecorder(); record != nil {
+		record(delta)
+	}
 }
 
 // StatusLine returns a compact one-line human summary, e.g.

@@ -14,6 +14,7 @@ import (
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 	"github.com/cnjack/jcode/internal/config"
+	"github.com/cnjack/jcode/internal/usage"
 )
 
 const maxResponsesRequestBytes = 48 << 20
@@ -26,6 +27,7 @@ type ResponsesCredentialFunc func(context.Context) (token string, headers map[st
 // ResponsesModelConfig configures the raw OpenAI Responses API transport used
 // by xAI OAuth and ChatGPT Codex OAuth providers.
 type ResponsesModelConfig struct {
+	Provider        string
 	Model           string
 	BaseURL         string
 	Headers         map[string]string
@@ -38,6 +40,8 @@ type ResponsesModelConfig struct {
 }
 
 type responsesModel struct {
+	provider        string
+	price           *usage.Price
 	model           string
 	endpoint        string
 	headers         map[string]string
@@ -88,7 +92,11 @@ func NewResponsesModel(_ context.Context, cfg *ResponsesModelConfig) (einomodel.
 		return nil, fmt.Errorf("responses credential resolver is required")
 	}
 	client := cloneResponsesHTTPClient(cfg.HTTPClient)
-	return &responsesModel{
+	var price *usage.Price
+	if !cfg.Codex && !cfg.Copilot {
+		price = registryQuote(cfg.Provider, cfg.Model, cfg.BaseURL)
+	}
+	return &responsesModel{provider: cfg.Provider, price: price,
 		model:           cfg.Model,
 		endpoint:        endpoint,
 		headers:         cloneStringMap(cfg.Headers),
@@ -244,18 +252,16 @@ func (m *responsesModel) Generate(
 		return nil, err
 	}
 	start := time.Now()
-	resp, err := m.dispatch(ctx, req, false)
+	resp, ticket, err := m.dispatch(ctx, req, false)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	message, usage, err := decodeResponsesJSON(resp.Body)
 	config.Logger().Printf("[responses] Generate finished in %v, err=%v", time.Since(start), err)
+	finishInference(ctx, m.model, ticket, responseParams(usage), messageBytes(message), err)
 	if err != nil {
 		return nil, err
-	}
-	if usage.hasUsage() {
-		m.recordUsage(ctx, usage)
 	}
 	return message, nil
 }
@@ -272,7 +278,7 @@ func (m *responsesModel) Stream(
 	if err != nil {
 		return nil, err
 	}
-	resp, err := m.dispatch(ctx, req, true)
+	resp, ticket, err := m.dispatch(ctx, req, true)
 	if err != nil {
 		return nil, err
 	}
@@ -280,33 +286,48 @@ func (m *responsesModel) Stream(
 	go func() {
 		defer sw.Close()
 		defer func() { _ = resp.Body.Close() }()
-		usage, parseErr := decodeResponsesSSE(resp.Body, func(message *schema.Message) error {
-			sw.Send(message, nil)
+		outputBytes := 0
+		report, parseErr := decodeResponsesSSE(resp.Body, func(message *schema.Message) error {
+			outputBytes += messageBytes(message)
+			if sw.Send(message, nil) {
+				return context.Canceled
+			}
 			return nil
 		})
+		finishInference(ctx, m.model, ticket, responseParams(report), outputBytes, parseErr)
 		if parseErr != nil {
 			sw.Send(nil, parseErr)
 			return
-		}
-		if usage.hasUsage() {
-			m.recordUsage(ctx, usage)
 		}
 	}()
 	return sr, nil
 }
 
-func (m *responsesModel) dispatch(
-	ctx context.Context,
-	payload responsesRequest,
-	stream bool,
-) (*http.Response, error) {
+func (m *responsesModel) dispatch(ctx context.Context, payload responsesRequest, stream bool) (*http.Response, *usage.Reservation, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return nil, fmt.Errorf("encode responses request: %w", err)
+		return nil, nil, fmt.Errorf("encode responses request: %w", err)
 	}
 	if len(raw) > maxResponsesRequestBytes {
-		return nil, fmt.Errorf("responses request exceeds %d-byte limit", maxResponsesRequestBytes)
+		return nil, nil, fmt.Errorf("responses request exceeds %d-byte limit", maxResponsesRequestBytes)
 	}
+	output := 0
+	if payload.MaxOutputTokens != nil {
+		output = *payload.MaxOutputTokens
+	}
+	ticket, err := reserveRequest(ctx, m.provider, m.model, m.price, len(raw), output)
+	if err != nil {
+		return nil, nil, err
+	}
+	resp, err := m.send(ctx, raw, stream)
+	if err != nil {
+		finishInference(ctx, m.model, ticket, AddParams{}, 0, err)
+		return nil, nil, err
+	}
+	return resp, ticket, nil
+}
+
+func (m *responsesModel) send(ctx context.Context, raw []byte, stream bool) (*http.Response, error) {
 	token, credentialHeaders, err := m.credential(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("resolve responses credential: %w", err)
@@ -372,7 +393,10 @@ func validResponsesHeaderName(name string) bool {
 	return true
 }
 
-func (m *responsesModel) recordUsage(ctx context.Context, usage responsesUsage) {
+func responseParams(usage responsesUsage) AddParams {
+	if !usage.hasUsage() {
+		return AddParams{}
+	}
 	params := AddParams{
 		Prompt:              usage.InputTokens,
 		Completion:          usage.OutputTokens,
@@ -385,15 +409,7 @@ func (m *responsesModel) recordUsage(ctx context.Context, usage responsesUsage) 
 	if params.Total == 0 {
 		params.Total = params.Prompt + params.Completion
 	}
-	TokenTracker.Add(params)
-	TokenTracker.AddByModel(m.model, params.Prompt, params.Completion, params.Total)
-	if local := TokenTrackerFromContext(ctx); local != nil {
-		local.Add(params)
-		local.AddByModel(m.model, params.Prompt, params.Completion, params.Total)
-	}
-	if notify := UsageNotifierFromContext(ctx); notify != nil {
-		notify()
-	}
+	return params
 }
 
 func collectResponsesStream(stream *schema.StreamReader[*schema.Message]) (*schema.Message, error) {

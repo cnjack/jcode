@@ -31,6 +31,7 @@ import (
 
 	"github.com/cnjack/jcode/internal/config"
 	internalmodel "github.com/cnjack/jcode/internal/model"
+	"github.com/cnjack/jcode/internal/usage"
 )
 
 // Outcome is the reviewer's verdict for one tool call.
@@ -252,7 +253,7 @@ func (e *Engine) review(ctx context.Context, req Request) (Result, reviewMeta) {
 	}
 
 	tracker := &internalmodel.TokenUsage{}
-	cctx = internalmodel.WithTokenTracker(cctx, tracker)
+	cctx = internalmodel.WithTokenTracker(usage.WithSource(cctx, "review", ""), tracker)
 
 	// Investigation (V2) takes precedence: a read-only tool loop can't share the
 	// cached single-shot trunk, so the two features are mutually exclusive per

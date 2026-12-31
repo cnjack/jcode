@@ -18,6 +18,7 @@ import (
 	"github.com/cloudwego/eino/schema"
 	"github.com/cnjack/jcode/internal/config"
 	"github.com/cnjack/jcode/internal/providerauth"
+	"github.com/cnjack/jcode/internal/usage"
 )
 
 // TokenUsage tracks token consumption across all API calls.
@@ -311,9 +312,10 @@ type ModelInfo struct {
 }
 
 type ChatModelConfig struct {
-	Model   string
-	APIKey  string
-	BaseURL string
+	Provider string
+	Model    string
+	APIKey   string
+	BaseURL  string
 	// Headers are extra HTTP headers injected into every request to the
 	// provider endpoint (custom gateways, auth proxies). Empty ⇒ none.
 	Headers map[string]string
@@ -336,6 +338,8 @@ type ChatModelConfig struct {
 }
 
 type chatModel struct {
+	provider        string
+	price           *usage.Price
 	client          *openai.Client
 	model           string
 	tools           []openai.Tool
@@ -411,7 +415,8 @@ func NewChatModel(_ context.Context, cfg *ChatModelConfig) (einomodel.ToolCallin
 		credential: cfg.Credential,
 	}
 	return &chatModel{
-		client:          openai.NewClientWithConfig(config),
+		client:   openai.NewClientWithConfig(config),
+		provider: cfg.Provider, price: registryQuote(cfg.Provider, cfg.Model, cfg.BaseURL),
 		model:           cfg.Model,
 		reasoningEffort: cfg.ReasoningEffort,
 		thinking:        cfg.Thinking,
@@ -464,12 +469,14 @@ func NewChatModelFromProvider(ctx context.Context, provider, modelName, baseURL 
 		// credential, so no local provider-auth store or provider token is required.
 		token := pc.APIKey
 		return NewResponsesModel(ctx, &ResponsesModelConfig{
-			Model: modelName, BaseURL: baseURL, Headers: pc.Headers, ReasoningEffort: pc.ReasoningEffort, Vision: vision,
+			Provider: provider,
+			Model:    modelName, BaseURL: baseURL, Headers: pc.Headers, ReasoningEffort: pc.ReasoningEffort, Vision: vision,
 			Codex:      pc.Protocol == "codex_responses",
 			Credential: func(context.Context) (string, map[string]string, error) { return token, nil, nil },
 		})
 	}
 	return NewChatModel(ctx, &ChatModelConfig{
+		Provider:        provider,
 		Model:           modelName,
 		APIKey:          pc.APIKey,
 		BaseURL:         baseURL,
@@ -522,6 +529,7 @@ func newManagedChatModel(
 	switch runtimeProtocol {
 	case providerauth.ProtocolResponses:
 		return NewResponsesModel(ctx, &ResponsesModelConfig{
+			Provider:        provider,
 			Model:           modelName,
 			BaseURL:         runtimeBaseURL,
 			ReasoningEffort: pc.ReasoningEffort,
@@ -532,6 +540,7 @@ func newManagedChatModel(
 		})
 	case providerauth.ProtocolChatCompletions:
 		return NewChatModel(ctx, &ChatModelConfig{
+			Provider:        provider,
 			Model:           modelName,
 			BaseURL:         initial.BaseURL,
 			ReasoningEffort: pc.ReasoningEffort,
@@ -615,7 +624,7 @@ func (m *chatModel) WithTools(tools []*schema.ToolInfo) (einomodel.ToolCallingCh
 		config.Logger().Printf("[chatmodel]   tool: %s", t.Function.Name)
 	}
 	return &chatModel{
-		client:          m.client,
+		client: m.client, provider: m.provider, price: m.price,
 		model:           m.model,
 		tools:           oaiTools,
 		reasoningEffort: m.reasoningEffort,
@@ -656,47 +665,36 @@ func hasUsage(u openai.Usage) bool {
 	return u.PromptTokens > 0 || u.CompletionTokens > 0 || u.TotalTokens > 0
 }
 
-// recordUsage feeds one API call's usage into both the global tracker and the
-// per-agent tracker on the context (when present), preserving the dual-tracker
-// pattern.
-func (m *chatModel) recordUsage(ctx context.Context, u openai.Usage) {
-	p := extractUsage(u)
-	usageCaptureFromContext(ctx).apply(&p)
-	TokenTracker.Add(p)
-	TokenTracker.AddByModel(m.model, p.Prompt, p.Completion, p.Total)
-	if local := TokenTrackerFromContext(ctx); local != nil {
-		local.Add(p)
-		local.AddByModel(m.model, p.Prompt, p.Completion, p.Total)
-	}
-	// Real-time UI refresh: fire after the trackers are updated so the callback
-	// reads the just-recorded usage.
-	if notify := UsageNotifierFromContext(ctx); notify != nil {
-		notify()
-	}
-}
-
 func (m *chatModel) Generate(ctx context.Context, input []*schema.Message, opts ...einomodel.Option) (*schema.Message, error) {
 	if m.copilot {
 		ctx = withCopilotModelRequest(ctx, input)
 	}
 	req := m.buildRequest(input, false, opts...)
+	ticket, err := beginInference(ctx, m.provider, m.model, m.price, req, req.MaxCompletionTokens)
+	if err != nil {
+		return nil, err
+	}
 	ctx = withUsageCapture(ctx)
 	config.Logger().Printf("[chatmodel] Generate start (model: %s)", m.model)
 	start := time.Now()
 	resp, err := m.client.CreateChatCompletion(ctx, req)
 	config.Logger().Printf("[chatmodel] Generate finished in %v, err: %v", time.Since(start), err)
 	if err != nil {
+		finishInference(ctx, m.model, ticket, AddParams{}, 0, err)
 		return nil, err
 	}
 	// Track token usage
 	config.Logger().Printf("[chatmodel] Generate usage: prompt=%d completion=%d total=%d", resp.Usage.PromptTokens, resp.Usage.CompletionTokens, resp.Usage.TotalTokens)
-	if hasUsage(resp.Usage) {
-		m.recordUsage(ctx, resp.Usage)
-	}
+	p := extractUsage(resp.Usage)
+	usageCaptureFromContext(ctx).apply(&p)
 	if len(resp.Choices) == 0 {
-		return nil, fmt.Errorf("empty response from model")
+		err = fmt.Errorf("empty response from model")
+		finishInference(ctx, m.model, ticket, p, 0, err)
+		return nil, err
 	}
-	return toEinoMessage(resp.Choices[0].Message), nil
+	msg := toEinoMessage(resp.Choices[0].Message)
+	finishInference(ctx, m.model, ticket, p, messageBytes(msg), nil)
+	return msg, nil
 }
 
 func (m *chatModel) Stream(ctx context.Context, input []*schema.Message, opts ...einomodel.Option) (*schema.StreamReader[*schema.Message], error) {
@@ -708,11 +706,16 @@ func (m *chatModel) Stream(ctx context.Context, input []*schema.Message, opts ..
 	req.StreamOptions = &openai.StreamOptions{
 		IncludeUsage: true,
 	}
+	ticket, err := beginInference(ctx, m.provider, m.model, m.price, req, req.MaxCompletionTokens)
+	if err != nil {
+		return nil, err
+	}
 	ctx = withUsageCapture(ctx)
 	config.Logger().Printf("[chatmodel] Stream start (model: %s)", m.model)
 	start := time.Now()
 	stream, err := m.client.CreateChatCompletionStream(ctx, req)
 	if err != nil {
+		finishInference(ctx, m.model, ticket, AddParams{}, 0, err)
 		config.Logger().Printf("[chatmodel] Stream failed to start in %v, err: %v", time.Since(start), err)
 		return nil, err
 	}
@@ -726,6 +729,8 @@ func (m *chatModel) Stream(ctx context.Context, input []*schema.Message, opts ..
 		toolCallSeen := false
 		usageSeen := false
 		var lastUsage *openai.Usage
+		var recvErr error
+		outputBytes := 0
 		for {
 			resp, err := stream.Recv()
 			if err == io.EOF {
@@ -734,7 +739,7 @@ func (m *chatModel) Stream(ctx context.Context, input []*schema.Message, opts ..
 			}
 			if err != nil {
 				config.Logger().Printf("[chatmodel] Stream recv error after %d chunks: %v", chunkCount, err)
-				sw.Send(nil, err)
+				recvErr = err
 				break
 			}
 			chunkCount++
@@ -764,13 +769,23 @@ func (m *chatModel) Stream(ctx context.Context, input []*schema.Message, opts ..
 			if len(delta.ToolCalls) > 0 {
 				msg.ToolCalls = toEinoToolCalls(delta.ToolCalls)
 			}
-			sw.Send(msg, nil)
+			outputBytes += messageBytes(msg)
+			if sw.Send(msg, nil) {
+				recvErr = context.Canceled
+				break
+			}
 		}
 		// Record once at stream end so the per-call notifier fires a single
 		// token_update for this call.
+		var p AddParams
 		if lastUsage != nil {
 			config.Logger().Printf("[chatmodel] Stream usage: prompt=%d completion=%d total=%d", lastUsage.PromptTokens, lastUsage.CompletionTokens, lastUsage.TotalTokens)
-			m.recordUsage(ctx, *lastUsage)
+			p = extractUsage(*lastUsage)
+			usageCaptureFromContext(ctx).apply(&p)
+		}
+		finishInference(ctx, m.model, ticket, p, outputBytes, recvErr)
+		if recvErr != nil {
+			sw.Send(nil, recvErr)
 		}
 	}()
 
