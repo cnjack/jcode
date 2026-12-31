@@ -40,6 +40,10 @@ describe('RightPanel compact accessibility', () => {
     )
 
     const dialog = await screen.findByRole('dialog', { name: 'Plan' })
+    expect(dialog.classList.contains('absolute')).toBe(true)
+    expect(dialog.classList.contains('relative')).toBe(false)
+    expect(dialog.classList.contains('max-w-[80vw]')).toBe(false)
+    expect(screen.queryByRole('separator')).toBeNull()
     await waitFor(() => expect(document.activeElement).toBe(dialog))
 
     fireEvent.keyDown(window, { key: 'Tab', shiftKey: true })

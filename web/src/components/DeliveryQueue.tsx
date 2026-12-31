@@ -15,7 +15,7 @@ function Item({ item, sid, steer, paused }: { item: Outgoing; sid: string; steer
   const [citation, setCitation] = useState(item.citation)
   const [copied, setCopied] = useState(false)
   const canEdit = editable(item.state)
-  const failed = ['failed', 'missingFile', 'unavailable', 'sourceUnavailable'].includes(item.state)
+  const failed = ['failed', 'missingFile', 'unavailable', 'sourceUnavailable', 'reviewChanged'].includes(item.state)
   const count = (item.files?.length ?? 0) + (item.images?.length ?? 0) + Number(!!item.citation)
   const label = item.fallback && item.state === 'waiting' ? 'fallback' : item.state
 
@@ -39,7 +39,7 @@ function Item({ item, sid, steer, paused }: { item: Outgoing; sid: string; steer
         {item.text && <button type="button" className={action} title={t('chat.delivery.copy')} aria-label={t('chat.delivery.copy')} onClick={() => void copy()}>
           {copied ? t('chat.delivery.copied') : <ClipboardDocumentIcon className="h-3.5 w-3.5" />}
         </button>}
-        {canEdit && !edit && (
+        {canEdit && !item.review && !edit && (
           <button type="button" className={action} aria-label={t('common.edit')} title={t('common.edit')} onClick={() => setEdit(true)}>
             <PencilIcon className="h-3.5 w-3.5" />
           </button>
@@ -49,18 +49,24 @@ function Item({ item, sid, steer, paused }: { item: Outgoing; sid: string; steer
       </div>
       <div className="flex flex-wrap items-center gap-x-2">
         <span role="status" className={failed ? 'text-[var(--color-destructive)]' : ''}>
-          {item.state === 'sourceUnavailable' ? t('historySource.stale') : t('chat.delivery.' + (paused && !failed && item.state !== 'draft' && canEdit ? 'paused' : label))}
+          {item.state === 'reviewChanged' ? t('review.changed') : item.state === 'sourceUnavailable' ? t('historySource.stale') : t('chat.delivery.' + (paused && !failed && item.state !== 'draft' && canEdit ? 'paused' : label))}
         </span>
-        {steer && !item.fallback && !edit && !count && !item.text.startsWith('/') && ['queued', 'waiting'].includes(item.state) &&
+        {steer && !item.review && !item.fallback && !edit && !count && !item.text.startsWith('/') && ['queued', 'waiting'].includes(item.state) &&
           <button className={link} type="button" onClick={() => outbox.wake(sid, item.id)}>{t('chat.delivery.steer')}</button>}
-        {canEdit && !edit && item.state !== 'draft' &&
+        {canEdit && !edit && item.state !== 'reviewChanged' && item.state !== 'draft' &&
           <button className={action} type="button" onClick={() => void outbox.change(sid, item.id, 'draft')}>{t('chat.delivery.saveDraft')}</button>}
-        {(failed || item.state === 'draft') && !edit &&
+        {item.review && canEdit && !edit && <button className={action} type="button"
+          onClick={() => void outbox.reopenReview(outbox.getSnapshot().scope, sid, item.id)}>{t('review.reopen')}</button>}
+        {(failed || item.state === 'draft') && item.state !== 'reviewChanged' && !edit &&
           <button className={link} type="button" onClick={() => void outbox.change(sid, item.id, 'retry')}>
             {t(item.state === 'draft' ? 'chat.send' : 'common.retry')}
           </button>}
         {item.state === 'unknown' && <button type="button" className={link} onClick={() => outbox.wake(sid)}>{t('common.retry')}</button>}
       </div>
+      {item.review && <details className="mt-1">
+        <summary className="cursor-pointer">{t('review.title')} · {item.review.length}</summary>
+        <pre className="max-h-44 overflow-y-auto whitespace-pre-wrap py-1 [overflow-wrap:anywhere]">{item.text}</pre>
+      </details>}
       {edit && (
         <div className="mt-1 flex flex-col gap-1">
           <textarea className="w-full rounded-[var(--radius-md)] bg-[var(--color-surface)] p-2 text-[var(--color-foreground)]"
@@ -105,7 +111,7 @@ export function DeliveryQueue({ sid, running }: { sid: string; running: boolean 
   const { queues, notices } = useSyncExternalStore(outbox.subscribe, outbox.getSnapshot)
   const current = queues.get(sid)
   const other = Array.from(queues.values()).filter(q => q.sessionId !== sid &&
-    q.items.some(m => ['failed', 'unavailable', 'missingFile', 'sourceUnavailable', 'draft', 'unknown'].includes(m.state)))
+    q.items.some(m => ['failed', 'unavailable', 'missingFile', 'sourceUnavailable', 'reviewChanged', 'draft', 'unknown'].includes(m.state)))
   const notice = notices.get(sid)
   if (!current?.items.length && !notice && !other.length) return null
   return (

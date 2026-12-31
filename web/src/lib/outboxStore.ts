@@ -1,3 +1,4 @@
+import type { LineNote } from './review'
 import type { ChatImage, Citation } from './types'
 
 export interface LocalAttachment {
@@ -13,15 +14,17 @@ export interface LocalMessage {
   files?: LocalAttachment[]
 }
 
-export type SendState = 'queued' | 'waiting' | 'sending' | 'steering' | 'unknown' | 'failed' | 'missingFile' | 'sourceUnavailable' | 'unavailable' | 'draft'
+export type SendState = 'queued' | 'waiting' | 'sending' | 'steering' | 'unknown' | 'failed' | 'missingFile' | 'reviewChanged' | 'sourceUnavailable' | 'unavailable' | 'draft'
 
 export interface Outgoing extends LocalMessage {
+  review?: LineNote[]
   id: string
   state: SendState
   fallback?: boolean
 }
 
 export interface ConversationQueue {
+  notes?: LineNote[]
   staged?: Citation
   sessionId: string
   paused: boolean
@@ -75,7 +78,7 @@ export const browserOutbox: OutboxStore = {
           queue = get.result ?? { sessionId, paused: false, items: [] }
           try {
             edit(queue)
-            if (queue.items.length || queue.staged) records.put({ ...queue, scope })
+            if (queue.items.length || queue.staged || queue.notes?.length) records.put({ ...queue, scope })
             else records.delete([scope, sessionId])
           } catch (err) {
             tx.abort()

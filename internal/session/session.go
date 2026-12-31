@@ -48,6 +48,7 @@ const (
 	EntryBudgetWarning         EntryType = "budget_warning"
 	EntrySystemPrompt          EntryType = "system_prompt"
 	EntryGoalUpdate            EntryType = "goal_update"
+	EntryVerification          EntryType = "verification"
 	EntryToolObservation       EntryType = "tool_observation"
 	EntryArtifact              EntryType = "artifact"
 	EntryGenerationOperation   EntryType = "generation_operation"
@@ -263,6 +264,7 @@ type EntryImage struct {
 
 // Entry is one line of the JSONL session file.
 type Entry struct {
+	Verification  *Verification   `json:"verification,omitempty"`
 	Receipt       *MessageReceipt `json:"receipt,omitempty"`
 	Type          EntryType       `json:"type"`
 	UUID          string          `json:"uuid,omitempty"`

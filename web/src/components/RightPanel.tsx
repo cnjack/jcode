@@ -26,6 +26,7 @@ import {
   NoSymbolIcon,
   XMarkIcon,
 } from '@heroicons/react/24/outline'
+import { ReviewPane } from './ReviewPane'
 import { useAppSelector } from '../app/hooks'
 import { api } from '../lib/api'
 import type { DiffResponse, FileItem, TodoItem } from '../lib/types'
@@ -34,6 +35,7 @@ import { ArtifactsPanel } from './ArtifactsPanel'
 type Tab = 'files' | 'changes' | 'plan' | 'artifacts'
 
 interface Props {
+  readOnly?: boolean
   activeTab: Tab
   selectedArtifactID?: string
   onClose: () => void
@@ -48,15 +50,16 @@ const TAB_KEYS: Record<Tab, string> = {
   artifacts: 'rightPanel.artifacts',
 } as const
 
-export function RightPanel({ activeTab, selectedArtifactID, onClose, onSwitchTab }: Props) {
+export function RightPanel({ activeTab, readOnly = false, selectedArtifactID, onClose, onSwitchTab }: Props) {
   const { t } = useTranslation()
   // Panel width with a min/max clamp; resized via the left drag handle.
   const [panelWidth, setPanelWidth] = useState(activeTab === 'artifacts' ? 560 : 320)
-  const [compact, setCompact] = useState(false)
+  const [compact, setCompact] = useState(() => window.matchMedia?.('(max-width: 899px)')?.matches ?? false)
   const panelRef = useRef<HTMLElement>(null)
   const onCloseRef = useRef(onClose)
   const restoreFocusRef = useRef<HTMLElement | null>(null)
   const projectPath = useAppSelector((s) => s.session.projectPath)
+  const sid = useAppSelector(s => s.session.currentSessionId)
 
   useEffect(() => { onCloseRef.current = onClose }, [onClose])
 
@@ -140,11 +143,13 @@ export function RightPanel({ activeTab, selectedArtifactID, onClose, onSwitchTab
       role={compact ? 'dialog' : undefined}
       aria-modal={compact || undefined}
       aria-label={compact ? t(TAB_KEYS[activeTab]) : undefined}
-      className="relative flex h-full min-w-[220px] max-w-[80vw] flex-col overflow-hidden border-l border-[var(--color-border)] bg-[var(--color-background)] max-[899px]:absolute max-[899px]:inset-0 max-[899px]:z-[var(--z-sidebar)] max-[899px]:w-full max-[899px]:max-w-none max-[899px]:border-l-0"
-      style={{ width: compact ? '100%' : `${panelWidth}px` }}
+      className={`flex h-full flex-col overflow-hidden bg-[var(--color-background)] ${compact
+        ? 'absolute inset-0 z-[var(--z-modal)] w-full'
+        : 'relative min-w-[220px] max-w-[80vw] border-l border-[var(--color-border)]'}`}
+      style={compact ? undefined : { width: `${panelWidth}px` }}
     >
       {/* Resize handle (left edge). */}
-      <div
+      {!compact && <div
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize side panel"
@@ -157,8 +162,8 @@ export function RightPanel({ activeTab, selectedArtifactID, onClose, onSwitchTab
           if (event.key === 'ArrowLeft') { event.preventDefault(); resizeBy(16) }
           if (event.key === 'ArrowRight') { event.preventDefault(); resizeBy(-16) }
         }}
-        className="absolute bottom-0 left-0 top-0 z-10 w-1 cursor-col-resize transition-colors hover:bg-[color-mix(in_srgb,var(--color-accent-neutral)_40%,transparent)] focus-visible:bg-[var(--color-accent-neutral)] max-[899px]:hidden"
-      />
+        className="absolute bottom-0 left-0 top-0 z-10 w-1 cursor-col-resize transition-colors hover:bg-[color-mix(in_srgb,var(--color-accent-neutral)_40%,transparent)] focus-visible:bg-[var(--color-accent-neutral)]"
+      />}
 
       {/* Header: tab strip + close. */}
       <div className="flex h-10 shrink-0 items-center justify-between border-b border-[var(--color-border)] pl-3 pr-2">
@@ -196,7 +201,7 @@ export function RightPanel({ activeTab, selectedArtifactID, onClose, onSwitchTab
         {activeTab === 'files' ? (
           <FileTreePanel key={`files:${projectPath}`} />
         ) : activeTab === 'changes' ? (
-          <DiffViewer key={`changes:${projectPath}`} />
+          <DiffViewer key={`changes:${projectPath}:${sid}`} sid={sid} readOnly={readOnly} />
         ) : activeTab === 'artifacts' ? (
           <ArtifactsPanel key={`artifacts:${projectPath}`} initialArtifactID={selectedArtifactID} />
         ) : (
@@ -538,7 +543,8 @@ const LINE_STYLE: Record<ParsedLine['type'], string> = {
   ctx: 'border-transparent text-[var(--color-muted-foreground)]',
 }
 
-function DiffViewer() {
+function DiffViewer({ sid, readOnly }: { sid: string; readOnly: boolean }) {
+  const [review, setReview] = useState(false)
   const { t } = useTranslation()
   const [entries, setEntries] = useState<DiffResponse['entries']>([])
   const [mode, setMode] = useState<DiffMode>('working')
@@ -571,8 +577,10 @@ function DiffViewer() {
   }, [t])
 
   useEffect(() => {
-    void fetchDiff(mode)
-  }, [mode, fetchDiff])
+    if (!review) void fetchDiff(mode)
+  }, [mode, fetchDiff, review])
+
+  if (review) return <ReviewPane sid={sid} readOnly={readOnly} back={() => setReview(false)} />
 
   const selectedEntry = entries.find((e) => e.file === selectedFile) ?? null
   const totalAdditions = entries.reduce((sum, e) => sum + e.additions, 0)
@@ -581,12 +589,12 @@ function DiffViewer() {
   return (
     <div className="flex h-full flex-col bg-[var(--color-background)]">
       {/* Header */}
-      <div className="flex shrink-0 items-center justify-between border-b border-[var(--color-border)] bg-[var(--color-sidebar-bg)] px-3 py-1.5">
-        <div className="flex items-center gap-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-y-1 border-b border-[var(--color-border)] bg-[var(--color-sidebar-bg)] px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-muted-foreground)]">
             {t('diff.changes')}
           </span>
-          <div className="flex gap-0.5">
+          <div className="flex flex-wrap gap-0.5">
             {DIFF_MODES.map((m) => (
               <button
                 key={m.value}
@@ -604,6 +612,8 @@ function DiffViewer() {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {sid && <button type="button" className="rounded-[var(--radius-md)] bg-[var(--color-muted)] px-2 py-1 text-[11px] font-medium text-[var(--color-foreground)] hover:underline"
+            onClick={() => setReview(true)}>{t('review.title')}</button>}
           {(totalAdditions > 0 || totalDeletions > 0) && (
             <span className="font-mono text-[10px]">
               <span style={{ color: 'var(--color-success-fg)' }}>+{totalAdditions}</span>
