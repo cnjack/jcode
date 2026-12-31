@@ -36,7 +36,7 @@ async function bootstrap() {
   // Register the 401-expiry handler: a failed auth clears the token + shows the
   // login gate. (Matches the Vue App.vue wiring.)
   setAuthExpiredHandler(() => {
-    store.dispatch(uiActions.setNeedsAuth(true))
+    store.dispatch(uiActions.setStartup('expired'))
   })
 
   createRoot(document.getElementById('root')!).render(

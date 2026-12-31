@@ -295,7 +295,7 @@ func readArtifactSnapshot(file artifactSnapshotFile, limit int64) ([]byte, error
 
 func (s *Server) cloudArtifactCredentials(w http.ResponseWriter) (*cloud.Credentials, bool) {
 	if s.loadCloudCredentials == nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "cloud login is required"})
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "cloud_login_required", "error": "cloud login is required"})
 		return nil, false
 	}
 	creds, err := s.loadCloudCredentials()
@@ -305,7 +305,7 @@ func (s *Server) cloudArtifactCredentials(w http.ResponseWriter) (*cloud.Credent
 		return nil, false
 	}
 	if creds == nil || strings.TrimSpace(creds.DeviceToken) == "" {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "cloud login is required"})
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"code": "cloud_login_required", "error": "cloud login is required"})
 		return nil, false
 	}
 	return creds, true

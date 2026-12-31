@@ -207,7 +207,9 @@ export default {
 
   auth: {
     title: '액세스 토큰이 필요합니다',
-    body: '이 서버는 네트워크로 접근할 수 있어 토큰이 필요합니다. 서버 시작 시 표시된 토큰을 붙여넣으세요.',
+    body: '이 jcode 서버의 액세스 토큰을 입력하세요.',
+    expired: '세션이 만료되었습니다. 현재 토큰을 입력하세요.',
+    signOut: '로그아웃',
     placeholder: '액세스 토큰 붙여넣기',
     show: '표시',
     hide: '숨기기',
@@ -986,6 +988,7 @@ export default {
     allSet: '모든 준비가 완료되었습니다!',
     startCoding: '코딩 시작',
     searchProviders: '프로바이더 검색…',
+    catalogError: '프로바이더 목록을 불러오지 못했습니다. 연결을 확인하고 다시 시도하세요.',
     noProviders: '프로바이더를 찾을 수 없습니다',
     selectProviderDesc: '사용할 AI 프로바이더를 선택하세요.',
     loadingProviders: '프로바이더 불러오는 중…',

@@ -60,6 +60,7 @@ import { useAppDispatch, useAppSelector } from '../app/hooks'
 import { uiActions, modelActions, loadConfig, loadModels, type SettingsTab } from '../app/store'
 import { ProviderIcon } from './ProviderIcon'
 import { CloudTab } from './settings/CloudTab'
+import { WebSignOut } from './AuthGate'
 import { ServerVersionRow } from './settings/ServerVersionRow'
 import {
   ProviderAuthSection,
@@ -1885,6 +1886,7 @@ function GeneralTab() {
             {wsConnected ? t('settings.general.serverOnline') : t('settings.general.serverOffline')}
           </div>
         </div>
+        <WebSignOut />
       </div>
 
       {/* Version & updates. Desktop: app version + Tauri updater check (the

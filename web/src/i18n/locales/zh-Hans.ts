@@ -204,7 +204,9 @@ export default {
 
   auth: {
     title: '需要访问令牌',
-    body: '此服务可通过网络访问，因此需要令牌。请粘贴服务器启动时打印的令牌。',
+    body: '请输入此 jcode 服务器的访问令牌。',
+    expired: '登录已过期，请输入当前令牌继续。',
+    signOut: '退出登录',
     placeholder: '粘贴访问令牌',
     show: '显示',
     hide: '隐藏',
@@ -1077,6 +1079,7 @@ export default {
     allSet: '一切就绪！',
     startCoding: '开始编码',
     searchProviders: '搜索服务商…',
+    catalogError: '无法加载服务商列表，请检查连接后重试。',
     noProviders: '未找到服务商',
     selectProviderDesc: '选择你想使用的 AI 服务商。',
     loadingProviders: '加载服务商中…',

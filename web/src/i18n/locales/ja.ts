@@ -207,7 +207,9 @@ export default {
 
   auth: {
     title: 'アクセストークンが必要です',
-    body: 'このサーバーはネットワーク経由でアクセス可能なため、トークンが必要です。起動時に表示されたトークンを貼り付けてください。',
+    body: 'この jcode サーバーのアクセストークンを入力してください。',
+    expired: 'セッションの有効期限が切れました。現在のトークンを入力してください。',
+    signOut: 'ログアウト',
     placeholder: 'アクセストークンを貼り付け',
     show: '表示',
     hide: '非表示',
@@ -987,6 +989,7 @@ export default {
     allSet: '準備が完了しました！',
     startCoding: 'コーディングを開始',
     searchProviders: 'プロバイダーを検索…',
+    catalogError: 'プロバイダーを読み込めません。接続を確認して再試行してください。',
     noProviders: 'プロバイダーが見つかりません',
     selectProviderDesc: '使用する AI プロバイダーを選択してください。',
     loadingProviders: 'プロバイダーを読み込み中…',

@@ -9,11 +9,13 @@
  * localStorage; the App registers a 401-expiry handler at mount.
  */
 
-const KEY = 'jcode_web_token'
+export const WEB_TOKEN_KEY = 'jcode_web_token'
+let volatileToken: string | undefined
 
 export function getAuthToken(): string {
+  if (volatileToken !== undefined) return volatileToken
   try {
-    return localStorage.getItem(KEY) ?? ''
+    return localStorage.getItem(WEB_TOKEN_KEY) ?? ''
   } catch {
     return ''
   }
@@ -21,10 +23,12 @@ export function getAuthToken(): string {
 
 export function setAuthToken(token: string): void {
   try {
-    if (token) localStorage.setItem(KEY, token)
-    else localStorage.removeItem(KEY)
+    if (token) localStorage.setItem(WEB_TOKEN_KEY, token)
+    else localStorage.removeItem(WEB_TOKEN_KEY)
+    volatileToken = undefined
   } catch {
-    // storage unavailable (private mode) — no-op
+    // Storage may be disabled. Keep this login valid for the current page.
+    volatileToken = token
   }
 }
 
@@ -42,6 +46,9 @@ export function setAuthExpiredHandler(fn: AuthExpiredHandler | null): void {
   onExpired = fn
 }
 
-export function notifyAuthExpired(): void {
+export function notifyAuthExpired(requestToken: string): void {
+  // An old request can finish after a replacement token was accepted.
+  if (requestToken !== getAuthToken()) return
+  clearAuthToken()
   onExpired?.()
 }
