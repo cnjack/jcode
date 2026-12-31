@@ -30,6 +30,7 @@ const (
 const (
 	EntrySessionStart EntryType = "session_start"
 	EntryUser         EntryType = "user"
+	EntryReceipt      EntryType = "message_receipt"
 	EntryAssistant    EntryType = "assistant"
 	EntryToolCall     EntryType = "tool_call"
 	EntryToolResult   EntryType = "tool_result"
@@ -261,20 +262,21 @@ type EntryImage struct {
 
 // Entry is one line of the JSONL session file.
 type Entry struct {
-	Type          EntryType     `json:"type"`
-	UUID          string        `json:"uuid,omitempty"`
-	Project       string        `json:"project,omitempty"`
-	WorkspaceKind WorkspaceKind `json:"workspace_kind,omitempty"`
-	Provider      string        `json:"provider,omitempty"`
-	Model         string        `json:"model,omitempty"`
-	Agent         string        `json:"agent,omitempty"`
-	Content       string        `json:"content,omitempty"`
-	Name          string        `json:"name,omitempty"`         // tool name
-	Args          string        `json:"args,omitempty"`         // tool args JSON
-	Output        string        `json:"output,omitempty"`       // tool output
-	Error         string        `json:"error,omitempty"`        // tool error
-	ToolCallID    string        `json:"tool_call_id,omitempty"` // links tool_call ↔ tool_result
-	Timestamp     string        `json:"timestamp"`
+	Receipt       *MessageReceipt `json:"receipt,omitempty"`
+	Type          EntryType       `json:"type"`
+	UUID          string          `json:"uuid,omitempty"`
+	Project       string          `json:"project,omitempty"`
+	WorkspaceKind WorkspaceKind   `json:"workspace_kind,omitempty"`
+	Provider      string          `json:"provider,omitempty"`
+	Model         string          `json:"model,omitempty"`
+	Agent         string          `json:"agent,omitempty"`
+	Content       string          `json:"content,omitempty"`
+	Name          string          `json:"name,omitempty"`         // tool name
+	Args          string          `json:"args,omitempty"`         // tool args JSON
+	Output        string          `json:"output,omitempty"`       // tool output
+	Error         string          `json:"error,omitempty"`        // tool error
+	ToolCallID    string          `json:"tool_call_id,omitempty"` // links tool_call ↔ tool_result
+	Timestamp     string          `json:"timestamp"`
 	// Typed tool/generation correlation. These additive fields are shared by
 	// operation journal and enhanced tool-result entries.
 	OperationID string   `json:"operation_id,omitempty"`
@@ -819,7 +821,44 @@ func (r *Recorder) HasRecording() bool {
 // On the first user message, the title is auto-generated from the content.
 // Optional images are persisted alongside the text so they survive session restore.
 func (r *Recorder) RecordUser(content string, images ...EntryImage) {
+	_ = r.recordUser(content, nil, images...)
+}
+
+func (r *Recorder) recordUser(content string, receipt *MessageReceipt, images ...EntryImage) error {
+	var sessionID string
+	if receipt != nil {
+		sessionID = r.UUID()
+		lock, err := acquireSessionSecurityLock(sessionID)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = lock.release() }()
+		previous, err := lookupMessageReceipt(sessionID, receipt.Key)
+		if err != nil {
+			return err
+		}
+		if previous != nil {
+			if previous.Digest != receipt.Digest {
+				return ErrMessageMismatch
+			}
+			return ErrMessageAccepted
+		}
+	}
 	r.mu.Lock()
+	if receipt != nil {
+		if r.uuid != sessionID || r.agentID != "" {
+			r.mu.Unlock()
+			return errors.New("message session changed before recording")
+		}
+		if err := r.refreshSecurityAppendFileLocked(); err != nil {
+			r.mu.Unlock()
+			return err
+		}
+	}
+	if err := r.writeEntryLocked(Entry{Type: EntryUser, Content: content, Images: images, Receipt: receipt}); err != nil {
+		r.mu.Unlock()
+		return err
+	}
 	needsTitle := !r.hasTitle && !r.resuming
 	var refine func(string)
 	if needsTitle {
@@ -831,7 +870,6 @@ func (r *Recorder) RecordUser(content string, images ...EntryImage) {
 		r.titleRefiner = nil
 	}
 	r.mu.Unlock()
-	_ = r.writeEntry(Entry{Type: EntryUser, Content: content, Images: images})
 	if needsTitle {
 		r.mu.Lock()
 		id := r.uuid
@@ -841,6 +879,7 @@ func (r *Recorder) RecordUser(content string, images ...EntryImage) {
 			refine(content)
 		}
 	}
+	return nil
 }
 
 // SetTitleRefiner installs a hook invoked once with the first user message,
@@ -1328,16 +1367,22 @@ func (r *Recorder) TruncateAtUserMessage(beforeCount int) error {
 			keep = append(keep, line)
 			continue
 		}
-		if conversationCut {
-			continue
-		}
 		// Cut conversational entries as soon as we reach the Nth user message,
 		// but continue scanning so later append-only journals are retained.
-		if e.Type == EntryUser {
-			if userCount >= beforeCount {
-				conversationCut = true
-				continue
+		if conversationCut || (e.Type == EntryUser && userCount >= beforeCount) {
+			conversationCut = true
+			if e.Receipt != nil {
+				// Rewinding a conversation must remove the content while still
+				// protecting it against delayed transport retries.
+				row, err := json.Marshal(Entry{Type: EntryReceipt, Timestamp: e.Timestamp, Receipt: e.Receipt})
+				if err != nil {
+					return fmt.Errorf("retain message receipt: %w", err)
+				}
+				keep = append(keep, string(row))
 			}
+			continue
+		}
+		if e.Type == EntryUser {
 			userCount++
 		}
 		keep = append(keep, line)
@@ -1383,7 +1428,7 @@ func securityJournalEntry(entryType EntryType) bool {
 }
 
 func appendOnlySessionEntry(entryType EntryType) bool {
-	return securityJournalEntry(entryType) || entryType == EntryArtifact || entryType == EntryModeChange
+	return securityJournalEntry(entryType) || entryType == EntryArtifact || entryType == EntryModeChange || entryType == EntryReceipt
 }
 
 // Close flushes and closes the underlying file.  Safe to call multiple times.

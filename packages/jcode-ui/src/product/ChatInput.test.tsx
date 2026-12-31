@@ -768,3 +768,49 @@ describe('file attachments', () => {
     expect(textarea(view.container).value).toBe('')
   })
 })
+
+describe('durable composer handoff', () => {
+  it('keeps the exact editor text and attachment if local persistence fails', async () => {
+    const submit = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const host = makeHost({
+      delivery: { scope: 'principal-a', submit, queue: null, hasNext: false, saveDraftLabel: 'Draft' },
+    })
+    const { container, runtime } = renderComposer(host)
+    const input = textarea(container)
+    fireEvent.change(input, { target: { value: 'do this' } })
+    const file = new File(['test'], 'notes.txt')
+    fireEvent.drop(container.querySelector('.jcode-product-composer')!, {
+      dataTransfer: { types: ['Files'], files: [file] },
+    })
+    fireEvent.click(screen.getByLabelText('Send'))
+    await waitFor(() => expect(input.disabled).toBe(false))
+    expect(input.value).toBe('do this')
+    expect(container.querySelector('.jcode-pending-attachments')?.getAttribute('data-count')).toBe('1')
+    fireEvent.click(screen.getByLabelText('Send'))
+    await waitFor(() => expect(input.value).toBe(''))
+    expect(submit).toHaveBeenCalledTimes(2)
+    expect(submit).toHaveBeenLastCalledWith('s1', expect.objectContaining({
+      text: 'do this', files: [expect.objectContaining({ file })],
+    }), false)
+    expect((runtime as ReturnType<typeof createMockRuntime>).calls.some(c => c.action === 'sendMessage')).toBe(false)
+  })
+
+  it('isolates the same conversation across account changes and never resurrects sent text', async () => {
+    const delivery = { scope: 'a', submit: vi.fn().mockResolvedValue(true), queue: null, hasNext: false, saveDraftLabel: 'Draft' }
+    const host = makeHost({ delivery })
+    const view = renderComposer(host)
+    const switchScope = (scope: string) => view.rerender(
+      <RuntimeProvider runtime={view.runtime}><ChatInput host={{ ...host, delivery: { ...delivery, scope } }} /></RuntimeProvider>,
+    )
+    const input = textarea(view.container)
+    fireEvent.change(input, { target: { value: 'do not leak' } })
+    switchScope('b')
+    expect(input.value).toBe('')
+    switchScope('a')
+    expect(input.value).toBe('do not leak')
+    fireEvent.click(screen.getByLabelText('Send'))
+    await waitFor(() => expect(input.value).toBe(''))
+    view.unmount()
+    expect(textarea(renderComposer(host).container).value).toBe('')
+  })
+})

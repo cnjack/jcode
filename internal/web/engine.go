@@ -83,6 +83,7 @@ type Engine struct {
 	history       []adk.Message
 	running       atomic.Bool // per-task busy flag (was the global Server.running gate)
 	runCancel     context.CancelFunc
+	turnInbox     *runner.TurnInbox
 	// runGen is bumped (under emu) each time a run installs its runCancel. A run
 	// goroutine captures its generation at start and only tears down (clears
 	// runCancel, releases running, broadcasts idle) if it is still current — so a

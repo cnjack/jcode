@@ -43,6 +43,8 @@ import {
   startNewChat,
   startFreshChat,
 } from './app/store'
+import { outbox } from './app/outbox'
+import { loadSessions, loadTasks } from './app/store'
 import { bridgeWS } from './app/wsBridge'
 import { useChatRuntime } from './app/runtime'
 import { selectShowSessionChrome } from './app/selectors'
@@ -244,6 +246,39 @@ export default function App() {
       unlisten?.()
     }
   }, [dispatch, openFreshTask])
+
+  useEffect(() => {
+    if (bootPending || needsAuth || needsSetup) return
+    outbox.onAccepted = (sid, item, content, live) => {
+      // Both HTTP and WS can arrive first. The same id deduplicates them.
+      if (live && store_getState().session.currentSessionId === sid) {
+        dispatch(chatActions.addMessage({ id: item.id, role: 'user', content, images: item.images }))
+      }
+      void dispatch(loadSessions())
+      void dispatch(loadTasks())
+    }
+    const connect = () => {
+      if (outbox.getSnapshot().scope) return outbox.reconnect()
+      void outbox.start().catch(() => {
+        // The editor retains input if persistence is unavailable.
+      })
+    }
+    const changed = (e: StorageEvent) => {
+      if (e.key === 'jcode_web_token' || e.key === null) {
+        outbox.stop()
+        dispatch(uiActions.setNeedsAuth(true))
+      }
+    }
+    connect()
+    window.addEventListener('online', connect)
+    window.addEventListener('storage', changed)
+    return () => {
+      window.removeEventListener('online', connect)
+      window.removeEventListener('storage', changed)
+      outbox.onAccepted = undefined
+      outbox.stop()
+    }
+  }, [bootPending, dispatch, needsAuth, needsSetup])
 
   // WS bridge: connect once. The handlers read fresh state via getState, so a
   // single client + handler set stays correct across session/view changes.

@@ -233,7 +233,7 @@ function droppedFileName(path: string): string {
  * Model-facing metadata stays fixed English, matching JCode's system/reminder
  * prompts. Only visible composer chrome follows the selected UI locale.
  */
-function droppedFilePrompt(path: string): string {
+export function droppedFilePrompt(path: string): string {
   return `[File Drop]\nThe user dragged a file into the input.\nPath: ${JSON.stringify(path)}`
 }
 
@@ -343,7 +343,10 @@ export function ChatInput({
 
   // Composer-local state. The input text initializes from the saved draft for
   // this conversation (covers remounts on welcome ↔ conversation crossing).
-  const [input, setInput] = useState(() => readDraft(currentSessionId))
+  const draftKey = host.delivery
+    ? host.delivery.scope && currentSessionId ? host.delivery.scope + '/' + currentSessionId : ''
+    : currentSessionId
+  const [input, setInput] = useState(() => readDraft(draftKey))
   /** Pending vision images — same shape as the ChatRuntime `ChatImage` / AttachmentList. */
   const [pendingImages, setPendingImages] = useState<RuntimeChatImage[]>([])
   const [pendingFiles, setPendingFiles] = useState<PendingDroppedFile[]>([])
@@ -536,38 +539,72 @@ export function ChatInput({
   // ─── Per-conversation draft persistence ───────────────────────────────────
   // liveRef always holds the latest {sessionId, text} so the switch effect can
   // flush the outgoing conversation's draft before loading the incoming one.
-  const draftLiveRef = useRef({ sessionId: currentSessionId, text: input })
-  draftLiveRef.current = { sessionId: currentSessionId, text: input }
-  const draftSessionRef = useRef(currentSessionId)
+  const draftLiveRef = useRef({ key: draftKey, text: input, sessionId: currentSessionId })
+  const saving = useRef(false)
+  if (draftLiveRef.current.key === draftKey && draftLiveRef.current.sessionId === currentSessionId) {
+    draftLiveRef.current.text = input
+  }
+
+  useLayoutEffect(() => {
+    const prev = draftLiveRef.current
+    if (prev.key === draftKey && prev.sessionId === currentSessionId) return
+    writeDraft(prev.key, prev.text)
+    const initializing = !prev.key && prev.sessionId === currentSessionId
+    const text = (initializing && prev.text) || readDraft(draftKey)
+    draftLiveRef.current = { key: draftKey, text, sessionId: currentSessionId }
+    setInput(text)
+    if (!initializing) {
+      setPendingImages([])
+      setPendingFiles([])
+      setIsUploadingFiles(false)
+    }
+  }, [draftKey, currentSessionId])
 
   useEffect(() => {
-    const prevId = draftSessionRef.current
-    if (prevId === currentSessionId) return
-    // draftLiveRef still holds the outgoing conversation's text at this point.
-    writeDraft(prevId, draftLiveRef.current.text)
-    draftSessionRef.current = currentSessionId
-    setInput(readDraft(currentSessionId))
-    setPendingImages([])
-    setPendingFiles([])
-    setIsUploadingFiles(false)
-  }, [currentSessionId])
-
-  // Flush on unmount (app close / panel teardown).
-  useEffect(() => {
+    const flush = () => writeDraft(draftLiveRef.current.key, draftLiveRef.current.text)
+    window.addEventListener('pagehide', flush)
     return () => {
-      writeDraft(draftLiveRef.current.sessionId, draftLiveRef.current.text)
+      window.removeEventListener('pagehide', flush)
+      flush()
     }
   }, [])
 
   // ─── Send / queue ─────────────────────────────────────────────────────────
 
-  const send = useCallback(async () => {
-    if (sendDisabled) return
+  const send = useCallback(async (draft = false) => {
+    if (sendDisabled || saving.current) return
     const composerGeneration = composerGenerationRef.current
     const text = input.trim()
     if (!text && pendingImages.length === 0 && pendingFiles.length === 0) return
     const hasFilesToUpload = pendingFiles.some((item) => !item.path && !item.uploadedPath)
-    if (isUploadingFiles || (isRunning && hasFilesToUpload)) return
+    if (isUploadingFiles) return
+    // Local commands retain the host runtime's existing foreground semantics.
+    const goal = !isRunning && (goalArmed || /^\/goal(?:\s|$)/.test(text))
+    if (host.delivery && (draft || !goal)) {
+      saving.current = true
+      setIsUploadingFiles(true)
+      try {
+        const saved = await host.delivery.submit(currentSessionId, {
+          text: text || (pendingFiles.length ? '' : strings.attachedImages),
+          images: pendingImages.length ? pendingImages : undefined,
+          files: pendingFiles.map(item => ({ name: item.name, file: item.file, path: item.path || item.uploadedPath })),
+        }, draft)
+        if (!saved) return
+        writeDraft(draftKey, '')
+        if (currentSessionRef.current !== currentSessionId || composerGenerationRef.current !== composerGeneration) return
+        draftLiveRef.current.text = ''
+        setInput('')
+        setPendingImages([])
+        setPendingFiles([])
+        setShowSlashMenu(false)
+        if (!draft) onSent?.()
+      } finally {
+        saving.current = false
+        setIsUploadingFiles(false)
+      }
+      return
+    }
+    if (isRunning && hasFilesToUpload) return
 
     let completedFiles = pendingFiles
     const filesToUpload = completedFiles.filter((item) => !item.path && !item.uploadedPath)
@@ -629,18 +666,19 @@ export function ChatInput({
       .join('\n\n')
     const body = [text, fileContext].filter(Boolean).join('\n\n') || strings.attachedImages
     if (currentSessionRef.current !== currentSessionId || composerGenerationRef.current !== composerGeneration) return
+    draftLiveRef.current.text = ''
+    writeDraft(draftKey, '')
     if (isRunning) {
       actions.enqueueMessage(body, images)
     } else {
       actions.sendMessage(body, images)
     }
     setInput('')
-    writeDraft(currentSessionId, '')
     setPendingImages([])
     setPendingFiles([])
     setShowSlashMenu(false)
     onSent?.()
-  }, [actions, currentSessionId, host.uploadDroppedFile, input, isRunning, isUploadingFiles, onSent, pendingFiles, pendingImages, strings, sendDisabled])
+  }, [actions, currentSessionId, draftKey, goalArmed, host.delivery, host.uploadDroppedFile, input, isRunning, isUploadingFiles, onSent, pendingFiles, pendingImages, strings, sendDisabled])
 
   // ─── Model / mode selection ───────────────────────────────────────────────
 
@@ -1115,8 +1153,8 @@ export function ChatInput({
   })), [isUploadingFiles, pendingFiles])
   const hasFilesToUpload = pendingFiles.some((item) => !item.path && !item.uploadedPath)
   const hasPayload = input.trim().length > 0 || pendingImages.length > 0 || pendingFiles.length > 0
-  const canSend = !sendDisabled && hasPayload && !isUploadingFiles && (!isRunning || !hasFilesToUpload)
-  const showSend = !isRunning || (hasPayload && !hasFilesToUpload)
+  const canSend = !sendDisabled && hasPayload && !isUploadingFiles && (!isRunning || !!host.delivery || !hasFilesToUpload)
+  const showSend = !isRunning || (hasPayload && (!!host.delivery || !hasFilesToUpload))
   const currentModeDef = MODE_DEFS.find((m) => m.value === mode) ?? MODE_DEFS[0]
   // Host-restricted mode list (M20 cloud ceiling): absent ⇒ all four modes.
   const modeDefs = allowedModes ? MODE_DEFS.filter((d) => allowedModes.includes(d.value)) : MODE_DEFS
@@ -1148,6 +1186,13 @@ export function ChatInput({
             <ArrowUpTrayIcon className="h-5 w-5" />
             <span>{strings.attachFiles}</span>
           </div>
+        </div>
+      )}
+      {host.delivery?.queue}
+      {host.delivery && isRunning && hasPayload && (
+        <div className="flex justify-end px-2 pb-1">
+          <button type="button" className="text-xs text-[var(--color-muted-foreground)] hover:underline"
+            disabled={!canSend} onClick={() => void send(true)}>{host.delivery.saveDraftLabel}</button>
         </div>
       )}
       {/* Type-ahead queue */}
@@ -1836,7 +1881,7 @@ export function ChatInput({
               {isRunning && (
                 <button
                   type="button"
-                  title={queued.length > 0 ? strings.stopAndNext : strings.stopAgent}
+                  title={host.delivery?.hasNext || queued.length > 0 ? strings.stopAndNext : strings.stopAgent}
                   onClick={() => actions.stop()}
                   className="flex shrink-0 items-center gap-[5px] whitespace-nowrap rounded-[var(--radius-lg)] border-none bg-[var(--color-destructive)] px-3 py-[5px] text-xs font-medium text-[var(--color-on-destructive)]"
                 >
@@ -1851,7 +1896,7 @@ export function ChatInput({
                   type="button"
                   disabled={!canSend}
                   aria-label={isRunning ? strings.queue : strings.send}
-                  onClick={send}
+                  onClick={() => void send()}
                   className="flex shrink-0 items-center gap-[5px] whitespace-nowrap rounded-[var(--radius-lg)] border-none bg-[var(--color-primary)] px-3 py-[5px] text-xs font-medium text-[var(--color-on-primary)] transition-[opacity,transform] disabled:cursor-not-allowed disabled:opacity-45 enabled:hover:opacity-90"
                 >
                   <PaperAirplaneIcon className="h-3.5 w-3.5" />

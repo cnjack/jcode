@@ -809,37 +809,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 				middlewares = append(middlewares, langfuseTracer.AgentMiddleware())
 			}
 
-			var handlers []adk.ChatModelAgentMiddleware
-
-			compactThreshold := agentCfg.CompactionThreshold()
-
-			summMw, err := summarization.New(ctx, &summarization.Config{
-				Model: cm,
-				Trigger: &summarization.TriggerCondition{
-					ContextTokens: int(float64(ctxLimit) * compactThreshold),
-				},
-				TranscriptFilePath: transcriptPath,
-			})
-			if err == nil {
-				handlers = append(handlers, summMw)
-			}
-
-			reductionMw, err := reduction.New(ctx, agent.BuildReductionConfig(
-				reductionRoot,
-				ctxLimit,
-				compactThreshold,
-				internalmodel.NewCalibratedCounter(ttok).Count,
-			))
-			if err != nil {
-				config.Logger().Printf("[web] reduction middleware init error: %v", err)
-			} else {
-				handlers = append(handlers, reductionMw)
-			}
-			// Aggregate cap on one turn's NEW tool results: reduction only caps
-			// each result individually (50k), so N parallel calls could still
-			// flood a single request. Registered after reduction so per-result
-			// truncation runs first.
-			handlers = append(handlers, agent.NewTurnToolResultBudgetMiddleware(0))
+			handlers := webContextHandlers(ctx, cm, ttok, ctxLimit, agentCfg.CompactionThreshold(), transcriptPath, reductionRoot, !excludeInteractive && !headless)
 
 			// Env-drift/AGENTS.md refresh only applies to local tasks: for a
 			// remote executor taskPwd lives on the remote host, so collecting
@@ -1377,4 +1347,45 @@ func startWebServer(runtime webServerRuntime) error {
 		runtime.tracer.Flush()
 	}
 	return nil
+}
+
+// webContextHandlers inserts a pending supplement into model state before the
+// context budget is evaluated. Approval still runs inside the entire chain.
+func webContextHandlers(ctx context.Context, cm model.ToolCallingChatModel, ttok *internalmodel.TokenUsage,
+	ctxLimit int, compactThreshold float64, transcriptPath, reductionRoot string, interactive bool,
+) []adk.ChatModelAgentMiddleware {
+	var handlers []adk.ChatModelAgentMiddleware
+	if interactive {
+		handlers = append(handlers, runner.NewSteeringMiddleware())
+	}
+
+	summMw, err := summarization.New(ctx, &summarization.Config{
+		Model: cm,
+		Trigger: &summarization.TriggerCondition{
+			ContextTokens: int(float64(ctxLimit) * compactThreshold),
+		},
+		TranscriptFilePath: transcriptPath,
+	})
+	if err == nil {
+		handlers = append(handlers, summMw)
+	}
+
+	reductionMw, err := reduction.New(ctx, agent.BuildReductionConfig(
+		reductionRoot,
+		ctxLimit,
+		compactThreshold,
+		internalmodel.NewCalibratedCounter(ttok).Count,
+	))
+	if err != nil {
+		config.Logger().Printf("[web] reduction middleware init error: %v", err)
+	} else {
+		handlers = append(handlers, reductionMw)
+	}
+	// Aggregate cap on one turn's NEW tool results: reduction only caps
+	// each result individually (50k), so N parallel calls could still
+	// flood a single request. Registered after reduction so per-result
+	// truncation runs first.
+	handlers = append(handlers, agent.NewTurnToolResultBudgetMiddleware(0))
+
+	return handlers
 }

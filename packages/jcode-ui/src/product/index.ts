@@ -18,7 +18,7 @@
  * gets from tokens.generated.css, NOT the generic --jcode-* library tokens.
  */
 
-export { ChatInput } from './ChatInput.js'
+export { ChatInput, droppedFilePrompt } from './ChatInput.js'
 export type { ProductChatInputProps } from './ChatInput.js'
 export { WorkspacePicker } from './WorkspacePicker.js'
 export { BranchPicker } from './BranchPicker.js'

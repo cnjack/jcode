@@ -310,6 +310,7 @@ func runInner(
 	h handler.AgentEventHandler,
 	rec *session.Recorder,
 ) (RunResult, bool) {
+	ctx, boundary := withModelBoundary(ctx)
 	input := &adk.AgentInput{
 		Messages:        messages,
 		EnableStreaming: true,
@@ -318,6 +319,7 @@ func runInner(
 	var result RunResult
 	var responseText strings.Builder
 	finish := func(done bool, runErr error) (RunResult, bool) {
+		result.Messages = boundary.finish(result.Messages)
 		result.Response = responseText.String()
 		result.Err = runErr
 		return result, done
@@ -381,6 +383,7 @@ func runInner(
 			toolCallID,
 			schema.WithToolName(name),
 		))
+		boundary.recorded(toolCallID, len(result.Messages))
 		return nil
 	}
 

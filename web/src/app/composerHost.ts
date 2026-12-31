@@ -8,7 +8,9 @@
  * desktop behavior is unchanged; only the location of the code moved.
  */
 
-import { useMemo } from 'react'
+import { createElement, useMemo, useSyncExternalStore } from 'react'
+import { outbox } from './outbox'
+import { DeliveryQueue } from '../components/DeliveryQueue'
 import { useTranslation } from 'react-i18next'
 import type { ProductComposerHost, ProductComposerStrings } from 'jcode-ui/product'
 import { useAppSelector } from './hooks'
@@ -357,10 +359,22 @@ export function useProductComposerHost(): ProductComposerHost {
   const workspaceKind = useAppSelector((s) => s.session.workspaceKind)
   const tasks = useAppSelector((s) => s.session.tasks)
 
+  const running = useAppSelector((s) => s.chat.isRunning)
+  const { scope, queues } = useSyncExternalStore(outbox.subscribe, outbox.getSnapshot)
+  const queue = queues.get(sessionId)
+  const delivery = useMemo<NonNullable<ProductComposerHost['delivery']>>(() => ({
+    scope,
+    hasNext: !!queue && !queue.paused && queue.items.some(item => item.state !== 'draft'),
+    queue: createElement(DeliveryQueue, { sid: sessionId, running }),
+    submit: (sid, input, draft) => outbox.enqueue(sid, input, draft),
+    saveDraftLabel: t('chat.delivery.saveDraft'),
+  }), [t, sessionId, running, scope, queue])
+
   const strings = useMemo(() => buildStrings(t), [t])
 
   return useMemo(
     () => ({
+      delivery,
       providerName,
       modelName,
       mode,
@@ -388,7 +402,7 @@ export function useProductComposerHost(): ProductComposerHost {
     [
       providerName, modelName, mode, providers, favoriteModels, recentModels,
       imageSupport, effortOverrides, agents, agentName, slashCommands, hasMessages, goalArmed,
-      sessionId, projectPath, workspaceKind, tasks, strings,
+      delivery, sessionId, projectPath, workspaceKind, tasks, strings,
     ],
   )
 }

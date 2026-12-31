@@ -34,6 +34,7 @@ import {
 } from '@heroicons/react/24/outline'
 import { useTranslation } from 'react-i18next'
 import { useAppDispatch, useAppSelector } from '../app/hooks'
+import { outbox } from '../app/outbox'
 import { uiActions, sessionActions, chatActions, remoteConnectionActions, loadWorkspaceState, openConversation, startNewChat, startScratchChat } from '../app/store'
 import { api } from '../lib/api'
 import type { TaskItem, WorkspaceKind } from '../lib/types'
@@ -442,19 +443,16 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}) {
     if (row.running) return
     setDeleteBusy(true)
     const wasActive = row.uuid === currentSessionId
-    if (wasActive) {
-      // Drop queued type-ahead for this session BEFORE the delete round-trip:
-      // a late agent_done (from a prior cancel/stop) can arrive before the
-      // DELETE response and would otherwise drain the queue back into the
-      // deleted session — resurrecting its file + index entry on disk.
-      dispatch(chatActions.dropSessionQueue(row.uuid))
-    }
+    const queue = outbox.getSnapshot().queues.get(row.uuid)
     try {
+      if (queue && !queue.paused) await outbox.pause(row.uuid, true)
       await api.deleteSession(row.uuid, automationPolicy)
     } catch {
+      if (queue && !queue.paused) await outbox.pause(row.uuid, false)
       setDeleteBusy(false)
       return
     }
+    if (queue) await outbox.clear(row.uuid)
     setDeleteBusy(false)
     setDeleteDialog(null)
     // Filter inside the reducer: the render-scope sessions/tasks copies are
@@ -463,7 +461,6 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}) {
     dispatch(sessionActions.removeSession(row.uuid))
     dispatch(remoteConnectionActions.clear({ taskId: row.uuid }))
     if (!wasActive) {
-      dispatch(chatActions.dropSessionQueue(row.uuid))
       return
     }
     // The user may have navigated to another session while the DELETE was in
