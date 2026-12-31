@@ -293,23 +293,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 	registryMCP := tools.NewMCPRegistry(ctx)
 	defer registryMCP.Close()
 	reloadMCPTools := func(servers map[string]*config.MCPServer) ([]tools.MCPStatus, error) {
-		runtimeCfg, err := config.LoadConfig()
-		if err != nil {
-			// No credential-bearing connection survives an unverifiable policy.
-			registryMCP.Configure(nil)
-			mcpToolsPtr.Store(nil)
-			config.Logger().Printf("[mcp] config reload failed: %v", err)
-			return nil, nil
-		}
-		config.ApplyProjectOverlay(runtimeCfg, pwd)
-		runtimeCfg.MCPServers = servers
-		effective := providertools.EffectiveMCPServers(runtimeCfg)
-		registryMCP.Configure(effective)
-		nt, statuses := registryMCP.Snapshot()
-		catalog := newProviderSearchMCPCatalog(runtimeCfg, nt)
-		catalog.BoundServers = effective
-		mcpToolsPtr.Store(catalog)
-		return statuses, nil
+		return reloadWebMCP(pwd, registryMCP, &mcpToolsPtr, servers)
 	}
 
 	startupMode := resolveStartupMode(cfg, false)
@@ -1412,4 +1396,25 @@ func webContextHandlers(ctx context.Context, cm model.ToolCallingChatModel, ttok
 		handlers = append(handlers, runner.NewSteeringMiddleware())
 	}
 	return handlers
+}
+
+// reloadWebMCP publishes a consistent catalog bound to the effective configuration.
+func reloadWebMCP(pwd string, registryMCP *tools.MCPRegistry, mcpToolsPtr *atomic.Pointer[providerSearchMCPCatalog], servers map[string]*config.MCPServer) ([]tools.MCPStatus, error) {
+	runtimeCfg, err := config.LoadConfig()
+	if err != nil {
+		// No credential-bearing connection survives an unverifiable policy.
+		registryMCP.Configure(nil)
+		mcpToolsPtr.Store(nil)
+		config.Logger().Printf("[mcp] config reload failed: %v", err)
+		return nil, nil
+	}
+	config.ApplyProjectOverlay(runtimeCfg, pwd)
+	runtimeCfg.MCPServers = servers
+	effective := providertools.EffectiveMCPServers(runtimeCfg)
+	registryMCP.Configure(effective)
+	nt, statuses := registryMCP.Snapshot()
+	catalog := newProviderSearchMCPCatalog(runtimeCfg, nt)
+	catalog.BoundServers = effective
+	mcpToolsPtr.Store(catalog)
+	return statuses, nil
 }
