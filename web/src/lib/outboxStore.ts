@@ -1,4 +1,4 @@
-import type { ChatImage } from './types'
+import type { ChatImage, Citation } from './types'
 
 export interface LocalAttachment {
   name: string
@@ -7,12 +7,13 @@ export interface LocalAttachment {
 }
 
 export interface LocalMessage {
+  citation?: Citation
   text: string
   images?: ChatImage[]
   files?: LocalAttachment[]
 }
 
-export type SendState = 'queued' | 'waiting' | 'sending' | 'steering' | 'unknown' | 'failed' | 'missingFile' | 'unavailable' | 'draft'
+export type SendState = 'queued' | 'waiting' | 'sending' | 'steering' | 'unknown' | 'failed' | 'missingFile' | 'sourceUnavailable' | 'unavailable' | 'draft'
 
 export interface Outgoing extends LocalMessage {
   id: string
@@ -21,6 +22,7 @@ export interface Outgoing extends LocalMessage {
 }
 
 export interface ConversationQueue {
+  staged?: Citation
   sessionId: string
   paused: boolean
   items: Outgoing[]
@@ -73,7 +75,7 @@ export const browserOutbox: OutboxStore = {
           queue = get.result ?? { sessionId, paused: false, items: [] }
           try {
             edit(queue)
-            if (queue.items.length) records.put({ ...queue, scope })
+            if (queue.items.length || queue.staged) records.put({ ...queue, scope })
             else records.delete([scope, sessionId])
           } catch (err) {
             tx.abort()

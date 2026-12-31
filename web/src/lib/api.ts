@@ -86,10 +86,10 @@ export const api = {
     request<Activity>(`/api/tasks/${encodeURIComponent(session)}/activity/${encodeURIComponent(id)}`, { cache: 'no-store' }),
   stopActivity: (session: string, id: string) =>
     request<Activity>(`/api/tasks/${encodeURIComponent(session)}/activity/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
-  truncateHistory: (beforeUserMessage: number) =>
+  truncateHistory: (beforeUserMessage: number, taskId?: string) =>
     request<{ status: string; session_id: string }>('/api/history/truncate', {
       method: 'POST',
-      body: JSON.stringify({ before_user_message: beforeUserMessage }),
+      body: JSON.stringify({ before_user_message: beforeUserMessage, task_id: taskId }),
     }),
   health: () =>
     request<{ status: string; version: string; pwd: string; project?: string; workspace_key?: string; workspace_kind?: WorkspaceKind; provider: string; model: string; agent?: string; mode: string; session_id: string; fresh_session?: boolean; recent_project?: string; recent_session_id?: string; recent_workspace_kind?: WorkspaceKind; running: boolean; image_support?: boolean; needs_setup?: boolean; auth_required?: boolean }>(
@@ -268,13 +268,21 @@ export const api = {
     requestVoid(`/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/open`, 'POST'),
   revealArtifact: (taskId: string, artifactId: string) =>
     requestVoid(`/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/reveal`, 'POST'),
+  sessionSearch: (id: string, query: string, cursor?: string) =>
+    request<import('./types').HistoryPage>(`/api/tasks/${encodeURIComponent(id)}/sources`, {
+      method: 'POST', body: JSON.stringify({ query, cursor }), cache: 'no-store',
+    }),
+  sessionExcerpt: (id: string, ref: { session: string; entry?: number; offset?: number } | { citation: import('./types').Citation }) =>
+    request<import('./types').Excerpt>(`/api/tasks/${encodeURIComponent(id)}/sources`, {
+      method: 'POST', body: JSON.stringify(ref), cache: 'no-store',
+    }),
   deliveryScope: () => request<{ scope: string }>('/api/chat/delivery', { cache: 'no-store' }),
   receipt: (sessionId: string, id: string) =>
     request<{ scope: string; receipt_key?: string; status: 'missing' | 'received'; ready: boolean; steered: boolean }>(
       '/api/chat/receipt?' + new URLSearchParams({ session_id: sessionId, message_id: id }), { cache: 'no-store' },
     ),
   chat: (message: string, mode?: AgentMode, sessionId?: string, images?: ChatImage[],
-    delivery?: { scope: string; message_id: string; steer?: boolean; files?: string[] }) =>
+    delivery?: { scope: string; message_id: string; steer?: boolean; files?: string[]; citation?: import('./types').Citation }) =>
     request<{ status: string; session_id: string; steered?: boolean }>('/api/chat', {
       method: 'POST',
       body: JSON.stringify({

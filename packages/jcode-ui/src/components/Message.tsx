@@ -228,7 +228,7 @@ export const Message = memo(function Message({
 
       {message.sources && message.sources.length > 0 && (
         <div className="jcode-message__sources jcode-gutter">
-          <Sources sources={message.sources} />
+          <Sources sources={message.sources} onOpen={actions.openSource} />
         </div>
       )}
 
@@ -266,7 +266,7 @@ export const Message = memo(function Message({
                 <Square2StackIcon className="h-3.5 w-3.5" />
               )}
             </button>
-            {canEdit && (
+            {canEdit && !(actions.openSource && message.sources?.length) && (
               <button
                 type="button"
                 onClick={startEdit}

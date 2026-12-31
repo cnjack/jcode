@@ -86,7 +86,7 @@ export interface WSHandlers {
   onApprovalModeChanged?: (data: { auto_approve: boolean }) => void
   onSubagentEvent?: (data: import('./types').SubagentEventData) => void
   onSubagentProgress?: (data: import('./types').SubagentProgressData) => void
-  onUserMessage?: (data: { content: string; source: string; local_echo?: boolean; message_id?: string; receipt_key?: string }) => void
+  onUserMessage?: (data: { content: string; source: string; local_echo?: boolean; message_id?: string; receipt_key?: string; citation?: import('./types').Citation }) => void
   onRemoteConnectionStatus?: (data: import('./types').RemoteConnectionStatusData) => void
   onModelRetryStatus?: (data: import('./types').ModelRetryStatusData) => void
   onTaskStatus?: (taskId: string, running: boolean, project?: string, updatedAt?: string) => void

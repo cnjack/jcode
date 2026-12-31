@@ -21,6 +21,7 @@ import {
   resolveApprovalOption,
   submitAskUser,
   editMessage,
+  uiActions,
 } from './store'
 import type { ChatImage, AskUserAnswer, QueuedMessage } from 'jcode-ui-core'
 
@@ -62,6 +63,10 @@ export function useChatRuntime(): ChatRuntime {
           store.dispatch(resolveApprovalOption({ id, optionId })),
         submitAskUser: (id, answers) =>
           store.dispatch(submitAskUser({ id, answers: answers as AskUserAnswer[] })).unwrap(),
+        openSource: source => {
+          const ref = (source as { citation?: import('../lib/types').Citation }).citation
+          if (ref) store.dispatch(uiActions.inspectHistory({ sid: store.getState().session.currentSessionId, citation: ref }))
+        },
         editMessage: (id, newText) => store.dispatch(editMessage({ id, text: newText })),
       },
     })

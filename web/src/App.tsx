@@ -290,7 +290,7 @@ export default function App() {
       const state = store_getState()
       if (state.session.currentSessionId === sid) {
         if (live) {
-          dispatch(chatActions.addMessage({ id: key, role: 'user', content, images: item.images }))
+          dispatch(chatActions.addMessage({ id: key, role: 'user', content, images: item.images, citation: item.citation }))
         } else if (!state.chat.timeline.some(m => m.kind === 'message' && m.data.id === key)) {
           // Both the echo and POST response may have been lost. Recover
           // ordering, uploaded paths and any reply from the actual journal.

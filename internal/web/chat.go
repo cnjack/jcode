@@ -40,6 +40,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if req.Citation != nil && (receipt == nil || req.Source != "") {
+		historyUnavailable(w)
+		return
+	}
 	if req.Steer {
 		s.offerSupplement(w, r, &req, receipt)
 		return
@@ -79,7 +83,8 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if !s.tryStartEngine(eng) {
+	admission := s.admitChat(eng)
+	if admission == nil {
 		writeJSON(w, http.StatusConflict, map[string]string{
 			"error": "this task is already processing a request",
 			"code":  "busy",
@@ -87,6 +92,8 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The running turn takes ownership of the context after submission.
+	defer admission.releaseIfPending(eng)
 	// Deletion and run admission are serialized by the engine lock. Check
 	// the destination again after winning it, including for a lazy restore.
 	if receipt != nil {
@@ -101,7 +108,24 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	sessionID, err := s.submitMessageWithOptions(eng, req.Message, modeStr, req.Source, req.SessionID, req.Images, submitMessageOptions{Receipt: receipt, MessageID: req.MessageID})
+	opts := submitMessageOptions{Receipt: receipt, MessageID: req.MessageID, Admission: admission}
+	if req.Citation != nil {
+		stop := context.AfterFunc(r.Context(), admission.cancel)
+		opts.Excerpt, err = eng.readCitation(admission.ctx, req.SessionID, *req.Citation)
+		stop()
+		if admission.ctx.Err() != nil || r.Context().Err() != nil {
+			eng.running.Store(false)
+			writeJSON(w, http.StatusConflict, map[string]string{"code": "stopped", "error": "turn stopped before sending"})
+			return
+		}
+		if err != nil {
+			eng.running.Store(false)
+			historyUnavailable(w)
+			return
+		}
+		receipt.Citation = req.Citation
+	}
+	sessionID, err := s.submitMessageWithOptions(eng, req.Message, modeStr, req.Source, req.SessionID, req.Images, opts)
 	if errors.Is(err, session.ErrMessageAccepted) {
 		writeDeliveryAccepted(w, req.SessionID, false)
 		return
@@ -124,7 +148,7 @@ func (s *Server) offerSupplement(w http.ResponseWriter, r *http.Request, req *ch
 		writeJSON(w, http.StatusConflict, map[string]string{"code": "next_turn", "error": runner.ErrNextTurn.Error()})
 	}
 	eng := s.resolveEngine(req.SessionID)
-	if receipt == nil || eng == nil || len(req.Images) != 0 || len(req.Files) != 0 || req.Source != "" || strings.HasPrefix(strings.TrimSpace(req.Message), "/") {
+	if receipt == nil || eng == nil || req.Citation != nil || len(req.Images) != 0 || len(req.Files) != 0 || req.Source != "" || strings.HasPrefix(strings.TrimSpace(req.Message), "/") {
 		next()
 		return
 	}
@@ -271,7 +295,46 @@ func (s *Server) submitMessage(eng *Engine, message, mode, source, sessionID str
 	return s.submitMessageWithOptions(eng, message, mode, source, sessionID, images, submitMessageOptions{})
 }
 
+type chatAdmission struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	gen    uint64
+}
+
+func (s *Server) admitChat(eng *Engine) *chatAdmission {
+	if eng == nil {
+		return nil
+	}
+	eng.admissionMu.Lock()
+	defer eng.admissionMu.Unlock()
+	if !s.tryStartEngine(eng) {
+		return nil
+	}
+	base := s.rootCtx()
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithCancel(base)
+	eng.emu.Lock()
+	defer eng.emu.Unlock()
+	eng.runGen++
+	eng.runCancel = cancel
+	return &chatAdmission{ctx: ctx, cancel: cancel, gen: eng.runGen}
+}
+
+// A failed preparation must never clear a newer run's cancellation handle.
+func (a *chatAdmission) releaseIfPending(eng *Engine) {
+	eng.emu.Lock()
+	defer eng.emu.Unlock()
+	if eng.runGen == a.gen {
+		a.cancel()
+		eng.runCancel = nil
+	}
+}
+
 type submitMessageOptions struct {
+	Admission    *chatAdmission
+	Excerpt      []adk.Message
 	MessageID    string
 	Receipt      *session.MessageReceipt
 	Model        config.ModelRef
@@ -288,6 +351,10 @@ func (s *Server) submitMessageWithOptions(
 	images []chatImage,
 	opts submitMessageOptions,
 ) (string, error) {
+	if opts.Admission != nil && opts.Admission.ctx.Err() != nil {
+		eng.running.Store(false)
+		return "", opts.Admission.ctx.Err()
+	}
 	if opts.Agent == nil {
 		if err := eng.ensureAgentAvailable(); err != nil {
 			eng.running.Store(false)
@@ -355,6 +422,9 @@ func (s *Server) submitMessageWithOptions(
 		userEvent["message_id"] = opts.MessageID
 		if opts.Receipt != nil {
 			userEvent["receipt_key"] = opts.Receipt.Key
+			if opts.Receipt.Citation != nil {
+				userEvent["citation"] = opts.Receipt.Citation
+			}
 		}
 	} else if source == "" {
 		userEvent["local_echo"] = true
@@ -496,6 +566,7 @@ func (s *Server) submitMessageWithOptions(
 	eng.history = append(eng.history, userMsg)
 	history := make([]adk.Message, len(eng.history))
 	copy(history, eng.history)
+	history = append(history, opts.Excerpt...)
 	agent := eng.agent
 	eventHandler := eng.eventHandler
 	if opts.Agent != nil {
@@ -514,11 +585,17 @@ func (s *Server) submitMessageWithOptions(
 	// Stream response via WebSocket — run agent in background. Each task derives
 	// its own cancellable context so /stop cancels only that task. Fall back to
 	// Background if a run is somehow submitted before Start set the root context.
-	base := s.rootCtx()
-	if base == nil {
-		base = context.Background()
+	var runCtx context.Context
+	var runCancel context.CancelFunc
+	if a := opts.Admission; a != nil {
+		runCtx, runCancel = a.ctx, a.cancel
+	} else {
+		base := s.rootCtx()
+		if base == nil {
+			base = context.Background()
+		}
+		runCtx, runCancel = context.WithCancel(base)
 	}
-	runCtx, runCancel := context.WithCancel(base)
 	var inbox *runner.TurnInbox
 	if source == "" && opts.Agent == nil {
 		runCtx, inbox = runner.WithTurnInbox(runCtx)
@@ -534,6 +611,7 @@ func (s *Server) submitMessageWithOptions(
 	eng.emu.Unlock()
 
 	go func() {
+		defer runCancel()
 		s.setTaskStatus(eng, true)
 		defer func() {
 			if inbox != nil {
@@ -595,10 +673,12 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	eng.admissionMu.Lock()
 	eng.emu.Lock()
 	cancel := eng.runCancel
 	running := eng.running.Load()
 	eng.emu.Unlock()
+	eng.admissionMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}

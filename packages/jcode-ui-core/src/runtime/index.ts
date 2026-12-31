@@ -13,6 +13,7 @@
 
 import type {
   ThreadItem,
+  MessageSource,
   TokenSnapshot,
   Goal,
   TodoItem,
@@ -85,6 +86,8 @@ export interface RuntimeActions {
   submitFeedback?: (messageId: string, rating: 'up' | 'down', comment?: string) => void
   /** Retry a failed assistant turn (system error follow-up). */
   retryMessage?: (messageId: string) => void
+  /** Inspect a host-managed reference. The host verifies access on demand. */
+  openSource?: (source: MessageSource) => void
 }
 
 /**

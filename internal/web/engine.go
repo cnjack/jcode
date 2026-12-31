@@ -43,6 +43,8 @@ type Engine struct {
 	// sessionSnapshot). Named emu — not mu — so it does not collide with the
 	// promoted Server.mu when Engine is embedded in Server.
 	emu sync.Mutex
+	// admissionMu closes the gap between claiming a chat and publishing cancellation.
+	admissionMu sync.Mutex
 	// rebuildMu serializes schema/prompt rebuilds for this engine. Revision checks
 	// protect model/mode switches, while this lock ensures two process-wide
 	// settings refreshes cannot both build from one revision and discard whichever

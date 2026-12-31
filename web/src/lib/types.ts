@@ -39,8 +39,45 @@ export interface SessionItem {
   title?: string
 }
 
+export interface Citation {
+  session: string
+  entry: number
+  start: number
+  end: number
+  version: string
+  branch?: boolean
+}
+export interface HistoryHit {
+  session: string
+  title: string
+  updated: string
+  entry: number
+  offset: number
+  snippet?: string
+  role?: string
+}
+export interface HistoryPage {
+  hits: HistoryHit[]
+  eligible: number
+  examined?: number
+  scanned?: number
+  skipped?: number
+  timed_out?: boolean
+  next?: string
+}
+export interface Excerpt {
+  citation: Citation
+  title: string
+  role: string
+  timestamp: string
+  text: string
+  characters: number
+  previous?: number
+  next?: number
+}
+
 export interface SessionEntry {
-  receipt?: { key: string }
+  receipt?: { key: string; citation?: Citation }
   type: string
   uuid?: string
   project?: string

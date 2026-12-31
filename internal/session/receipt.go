@@ -13,12 +13,13 @@ import (
 	"github.com/cnjack/jcode/internal/config"
 )
 
-// A receipt is stored on the same fsynced line as its user message. Neither
-// field contains the access token, client identifier, prompt or attachments.
+// A receipt is stored on the same fsynced line as its user message. An
+// optional source reference contains only its address, range and version.
 type MessageReceipt struct {
-	Key     string `json:"key"`
-	Digest  string `json:"digest"`
-	Steered bool   `json:"steered,omitempty"`
+	Key      string    `json:"key"`
+	Digest   string    `json:"digest"`
+	Steered  bool      `json:"steered,omitempty"`
+	Citation *Citation `json:"citation,omitempty"`
 }
 
 var (
