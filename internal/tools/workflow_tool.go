@@ -35,6 +35,9 @@ Then orchestrate with these injected primitives (all agents run through jcode's 
   - agent(prompt, opts?) -> Promise : spawn ONE subagent; returns its final text, or a
         validated object when opts.schema (a JSON Schema) is set. opts: {label, phase,
         model:"provider/model", agentType:"explore"|"general"|"coordinator", schema}.
+        When requested, isolation:"worktree" starts from local Git HEAD, excludes dirty
+        files and keeps each agent's edits in a separate checkout for review. File tools
+        only. Use agentType:"general" for edits. No implicit fallback to the source.
   - parallel(thunks) -> Promise : run an array of () => agent(...) concurrently, BARRIER
         (waits for all); a throwing thunk resolves to null, so .filter(Boolean).
   - pipeline(items, ...stages) -> Promise : run each item through the stages, NO barrier
@@ -139,7 +142,9 @@ func (t *workflowRunTool) InvokableRun(ctx context.Context, argumentsInJSON stri
 	if sink == nil {
 		sink = flow.NopSink{}
 	}
+	trees := &flowTrees{}
 	spawn := NewFlowSpawn(FlowSpawnDeps{
+		trees:        trees,
 		Env:          t.env,
 		ModelFactory: t.deps.ModelFactory,
 		Recorder:     t.deps.Recorder,
@@ -151,9 +156,9 @@ func (t *workflowRunTool) InvokableRun(ctx context.Context, argumentsInJSON stri
 	config.Logger().Printf("[workflow_run] start name=%q inline=%v", wf.Meta.Name, in.Script != "")
 	result, err := eng.Run(ctx, wf, flow.RunOptions{Args: runArgs})
 	if err != nil {
-		return "", fmt.Errorf("workflow %q failed: %w", wf.Meta.Name, err)
+		return "", fmt.Errorf("workflow %q failed: %w%s", wf.Meta.Name, err, trees.summary())
 	}
-	return formatWorkflowResult(wf.Meta.Name, result), nil
+	return formatWorkflowResult(wf.Meta.Name, result) + trees.summary(), nil
 }
 
 func formatWorkflowResult(name string, result interface{}) string {

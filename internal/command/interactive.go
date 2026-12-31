@@ -2125,13 +2125,9 @@ func resolveStartupMode(cfg *config.Config, unsafe bool) mode.SessionMode {
 // computeGitBaseline creates a transient stash commit of the current working tree
 // without modifying it. Returns the commit hash or empty string if there is nothing to stash.
 func computeGitBaseline() string {
-	cmd := exec.Command("git", "stash", "create", "jcode session baseline")
-	cmd.Env = util.ScrubbedGitEnv()
-	out, err := cmd.Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return util.GitSnapshot(ctx, "")
 }
 
 // computeGitDiffStats returns the total added and deleted lines since the session started.

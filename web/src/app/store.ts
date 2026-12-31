@@ -2926,6 +2926,14 @@ export const startSessionBranch = createAsyncThunk(
   },
 )
 
+export const openWorktree = createAsyncThunk(
+  'session/openWorktree',
+  async (input: { expectedSessionId: string; projectPath: string }, { dispatch, getState }) =>
+    provisionNewChat(dispatch as AppDispatch, () => getState() as RootState, {
+      ...input, workspaceKind: 'project', requireIdle: true, surfaceError: true,
+    }),
+)
+
 export const startScratchChat = createAsyncThunk('session/startScratch', async (_, { dispatch, getState }) => {
   await provisionNewChat(dispatch as AppDispatch, () => getState() as RootState, {
     workspaceKind: 'scratch',

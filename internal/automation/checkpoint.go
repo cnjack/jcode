@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/cnjack/jcode/internal/filelock"
 	"github.com/cnjack/jcode/internal/flow"
 )
 
@@ -257,14 +258,14 @@ func HasExecution(ctx context.Context) bool {
 // or executing work. A process exit releases it. No network call, engine, or
 // human wait holds the shared store lock.
 func lockRun(s *Store, id string) (func(), error) {
-	l, ok, err := tryAcquireLock(filepath.Join(s.dir, "run-"+digest(id)+".lock"))
+	l, ok, err := filelock.Try(filepath.Join(s.dir, "run-"+digest(id)+".lock"))
 	if err != nil {
 		return nil, fmt.Errorf("lock automation run: %w", err)
 	}
 	if !ok {
 		return nil, errActive
 	}
-	return func() { _ = l.release() }, nil
+	return func() { _ = l.Release() }, nil
 }
 
 func snapshot(s *Store, id string) (*Automation, *Checkpoint, error) {

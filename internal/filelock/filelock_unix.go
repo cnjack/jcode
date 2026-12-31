@@ -1,6 +1,6 @@
 //go:build !windows
 
-package automation
+package filelock
 
 import (
 	"os"
@@ -8,13 +8,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// fileLock is an advisory OS file lock (flock). The kernel releases it
+// Lock is an advisory OS file lock (flock). The kernel releases it
 // automatically when the holding process exits — including on crash/SIGKILL —
 // so a dead owner never deadlocks the lock.
-type fileLock struct{ f *os.File }
+type Lock struct{ f *os.File }
 
-// acquireLock blocks until the exclusive lock at path is held.
-func acquireLock(path string) (*fileLock, error) {
+// Acquire blocks until the exclusive lock at path is held.
+func Acquire(path string) (*Lock, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
@@ -23,12 +23,12 @@ func acquireLock(path string) (*fileLock, error) {
 		_ = f.Close()
 		return nil, err
 	}
-	return &fileLock{f: f}, nil
+	return &Lock{f: f}, nil
 }
 
-// tryAcquireLock attempts a non-blocking exclusive lock. ok=false means another
+// Try attempts a non-blocking exclusive lock. ok=false means another
 // process holds it.
-func tryAcquireLock(path string) (lock *fileLock, ok bool, err error) {
+func Try(path string) (lock *Lock, ok bool, err error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, false, err
@@ -40,10 +40,10 @@ func tryAcquireLock(path string) (lock *fileLock, ok bool, err error) {
 		}
 		return nil, false, err
 	}
-	return &fileLock{f: f}, true, nil
+	return &Lock{f: f}, true, nil
 }
 
-func (l *fileLock) release() error {
+func (l *Lock) Release() error {
 	if l == nil || l.f == nil {
 		return nil
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/cnjack/jcode/internal/hooks"
 	"github.com/cnjack/jcode/internal/runner"
 	"github.com/cnjack/jcode/internal/session"
+	"github.com/cnjack/jcode/internal/worktree"
 )
 
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
@@ -356,6 +357,27 @@ func (s *Server) submitMessageWithOptions(
 		eng.running.Store(false)
 		return "", opts.Admission.ctx.Err()
 	}
+	// Bind managed trees to this turn before accepting any user content.
+	var treeRelease func()
+	if eng.env != nil && !eng.env.IsRemote() {
+		base := s.rootCtx()
+		if base == nil {
+			base = context.Background()
+		}
+		var err error
+		treeRelease, err = worktree.Default().AcquirePath(base, eng.pwd)
+		if err != nil {
+			eng.running.Store(false)
+			return "", err
+		}
+	}
+	handedOff := false
+	defer func() {
+		if !handedOff && treeRelease != nil {
+			treeRelease()
+		}
+	}()
+
 	if opts.Agent == nil {
 		if err := eng.ensureAgentAvailable(); err != nil {
 			eng.running.Store(false)
@@ -612,7 +634,11 @@ func (s *Server) submitMessageWithOptions(
 	eng.turnInbox = inbox
 	eng.emu.Unlock()
 
+	handedOff = true
 	go func() {
+		if treeRelease != nil {
+			defer treeRelease()
+		}
 		defer runCancel()
 		s.setTaskStatus(eng, true)
 		defer func() {
