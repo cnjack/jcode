@@ -19,13 +19,13 @@ return await parallel([
 ])
 ```
 
-Each step starts at its inspected HEAD. Isolated editing agents have read, edit and write inside the checkout. Shell commands, Git metadata and symlinks are unavailable. The workflow result includes local locations. A missing commit, unsupported environment or failed creation stops the isolated step. No step falls back to editing the original.
+Each step starts at its inspected HEAD. Isolated editing agents have read, edit and write inside the checkout. The read tool can list directories without a shell. Shell commands, Git metadata and symlinks are unavailable. The workflow result includes local locations. The standalone workflow command lists retained paths separately from its JSON result. A missing commit, unsupported environment or failed creation stops the isolated step. No step falls back to editing the original.
 
 ## Inspect and keep
 
 Choose **Review changes** for the diff from the recorded base including local changes. **Check tracked diff** runs Git's whitespace and conflict-marker check on tracked paths. It does not run the project's test suite. **Mark reviewed** records a personal decision for the text snapshot. Refresh after an external edit. The recorded revision includes HEAD, the diff and staged file identities. Conflicts or partial snapshots block acceptance. Binary changes cannot receive a text review.
 
-Keep is the default. To recycle, leave the workspace, stop its tasks and terminals, then use the source project's picker. JCode checks the original Git directory, branch, registration, owner marker and in-use locks. It refuses changed, ignored or untracked paths, in-progress Git operations and new commits absent from remote-tracking branches. Remote-tracking information is local and may be stale.
+After switching branches or detaching HEAD, ordinary chat can still help restore the original branch. Restore it before recording evidence or recycling. Keep is the default. To recycle, leave the workspace, stop its tasks and terminals, then use the source project's picker. JCode checks the original Git directory, branch, registration, owner marker and in-use locks. It refuses changed, ignored or untracked paths, in-progress Git operations and new commits absent from remote-tracking branches. Remote-tracking information is local and may be stale.
 
 Recycling moves the checkout into the managed recycled directory. It retains the branch and disk contents. **Restore** reverses this move. Neither operation pushes, merges, prunes or deletes a branch. A move interrupted after Git completed is reconciled when reopening the list. An incomplete creation or changed owner is shown for manual inspection. Compare the disclosed path to `git worktree list --porcelain` before making any manual repair.
 

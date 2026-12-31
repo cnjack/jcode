@@ -5,8 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/cnjack/jcode/internal/worktree"
 )
 
 func TestIsolatedFlowBounds(t *testing.T) {
@@ -67,9 +70,55 @@ func TestIsolatedFlowBounds(t *testing.T) {
 	if b, err := os.ReadFile(path); err != nil || string(b) != "two" {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("private"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	listing, err := e.NewReadTool().InvokableRun(ctx, `{"file_path":"."}`)
+	if err != nil || !strings.Contains(listing, "new/") || strings.Contains(listing, ".git") || strings.Contains(listing, `"link"`) {
+		t.Fatalf("unsafe listing %q: %v", listing, err)
+	}
 	cancelCtx, cancel := context.WithCancel(ctx)
 	cancel()
 	if err := e.Exec.WriteFile(cancelCtx, path, []byte("bad"), 0600); err == nil {
 		t.Fatal("ignored cancellation")
+	}
+}
+
+func TestIsolatedFlowSummaryWaitsForInterruptedCreation(t *testing.T) {
+	trees := &FlowWorktrees{}
+	if !trees.begin() {
+		t.Fatal("registration closed early")
+	}
+	ready := make(chan string, 1)
+	go func() { ready <- trees.Summary() }()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		trees.mu.Lock()
+		closed := trees.closed
+		trees.mu.Unlock()
+		if closed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("summary did not close admission")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if trees.begin() {
+		t.Fatal("allowed checkout after summary")
+	}
+	select {
+	case <-ready:
+		t.Fatal("omitted in-flight checkout")
+	default:
+	}
+	trees.finish(worktree.Record{ID: "partial", Path: "/kept", Issue: "incomplete"})
+	select {
+	case result := <-ready:
+		if !strings.Contains(result, "/kept") || !strings.Contains(result, "incomplete") {
+			t.Fatal(result)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("hung waiting for checkout")
 	}
 }

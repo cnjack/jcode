@@ -4,6 +4,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -119,5 +120,39 @@ func TestWorktreeSnapshotPreservesIndex(t *testing.T) {
 	ref := utils.GitSnapshot(t.Context(), dir)
 	if ref == "" || changeFixtureGit(t, dir, "show", ref+":test") != "manual" || before != index() {
 		t.Fatal("snapshot lost the working change or changed the actual index")
+	}
+}
+
+func TestWorktreeSnapshotSymlinkIndex(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlink privilege")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	dir := initGitWorkspace(t, "base")
+	changeFixtureGit(t, dir, "commit", "--allow-empty", "-m", "baseline")
+	file := filepath.Join(dir, "test")
+	if err := os.WriteFile(file, []byte("stage"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	changeFixtureGit(t, dir, "add", ".")
+	idx := filepath.Join(dir, ".git", "index")
+	if err := os.Rename(idx, idx+".target"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("index.target", idx); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("manual"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(idx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := utils.GitSnapshot(t.Context(), dir)
+	after, err := os.ReadFile(idx)
+	if err != nil || ref == "" || changeFixtureGit(t, dir, "show", ref+":test") != "manual" || string(before) != string(after) {
+		t.Fatal("lost symlink index snapshot", err)
 	}
 }

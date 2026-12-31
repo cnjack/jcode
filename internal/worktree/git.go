@@ -28,13 +28,15 @@ func gitEnv() []string {
 	return append(env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
 }
 
-type capped struct{ bytes.Buffer }
+type capped struct{ buf bytes.Buffer }
+
+func (b *capped) String() string { return b.buf.String() }
 
 func (b *capped) Write(p []byte) (int, error) {
-	if len(p)+b.Len() > 4<<20 {
+	if len(p)+b.buf.Len() > 4<<20 {
 		return 0, errors.New("oversized Git output")
 	}
-	return b.Buffer.Write(p)
+	return b.buf.Write(p)
 }
 func git(ctx context.Context, pwd string, args ...string) (string, error) {
 	flags := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"}

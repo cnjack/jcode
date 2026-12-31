@@ -98,9 +98,11 @@ func (m *Manager) AcquirePath(ctx context.Context, pwd string) (func(), error) {
 			clean = resolved
 		}
 	}
-	r, err := m.Lookup(ctx, clean, filepath.Base(clean))
+	// A chat turn may repair a branch switch or detached HEAD. Evidence,
+	// isolated agent creation and moves still require the recorded branch.
+	r, err := m.lookup(ctx, clean, filepath.Base(clean), verifyOwnership)
 	if err != nil || r.Archived || r.Path != clean {
 		return nil, errChanged
 	}
-	return m.Use(ctx, r)
+	return m.use(ctx, r, verifyOwnership)
 }

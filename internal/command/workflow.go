@@ -2,6 +2,7 @@ package command
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -173,7 +174,8 @@ func newFlowRunCmd() *cobra.Command {
 			}
 
 			pwd, _ := os.Getwd()
-			spawn, resolver, err := buildFlowSpawn(ctx, pwd)
+			trees := &tools.FlowWorktrees{}
+			spawn, resolver, err := buildFlowSpawn(ctx, pwd, trees)
 			if err != nil {
 				return err
 			}
@@ -188,6 +190,10 @@ func newFlowRunCmd() *cobra.Command {
 			eng := flow.New(spawn, newStderrSink(), engOpts...)
 			fmt.Fprintf(os.Stderr, "▶ running workflow %q…\n", wf.Meta.Name)
 			result, runErr := eng.Run(ctx, wf, flow.RunOptions{Args: runArgs, BudgetTotal: budget})
+			if locations := trees.Summary(); locations != "" {
+				// Keep the workflow's JSON return channel intact.
+				cmd.PrintErrln(locations)
+			}
 			if runErr != nil {
 				return fmt.Errorf("workflow failed: %w", runErr)
 			}
@@ -214,7 +220,7 @@ func isFlowFile(s string) bool {
 
 // buildFlowSpawn constructs the real SpawnFunc (Env + model factory from config)
 // and a resolver for nested workflow() calls.
-func buildFlowSpawn(ctx context.Context, pwd string) (flow.SpawnFunc, func(string) (flow.Workflow, bool), error) {
+func buildFlowSpawn(ctx context.Context, pwd string, trees *tools.FlowWorktrees) (flow.SpawnFunc, func(string) (flow.Workflow, bool), error) {
 	cfg, err := config.LoadConfig()
 	if err != nil {
 		return nil, nil, fmt.Errorf("load config: %w", err)
@@ -240,8 +246,11 @@ func buildFlowSpawn(ctx context.Context, pwd string) (flow.SpawnFunc, func(strin
 
 	platform := utils.GetSystemInfo()
 	env := tools.NewEnv(pwd, platform)
+	owner := "workflow-" + rand.Text()
+	env.SessionIDFn = func() string { return owner }
 
 	spawn := tools.NewFlowSpawn(tools.FlowSpawnDeps{
+		Worktrees:    trees,
 		Env:          env,
 		ModelFactory: factory,
 	})

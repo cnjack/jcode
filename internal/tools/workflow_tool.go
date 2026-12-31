@@ -142,9 +142,9 @@ func (t *workflowRunTool) InvokableRun(ctx context.Context, argumentsInJSON stri
 	if sink == nil {
 		sink = flow.NopSink{}
 	}
-	trees := &flowTrees{}
+	trees := &FlowWorktrees{}
 	spawn := NewFlowSpawn(FlowSpawnDeps{
-		trees:        trees,
+		Worktrees:    trees,
 		Env:          t.env,
 		ModelFactory: t.deps.ModelFactory,
 		Recorder:     t.deps.Recorder,
@@ -156,9 +156,9 @@ func (t *workflowRunTool) InvokableRun(ctx context.Context, argumentsInJSON stri
 	config.Logger().Printf("[workflow_run] start name=%q inline=%v", wf.Meta.Name, in.Script != "")
 	result, err := eng.Run(ctx, wf, flow.RunOptions{Args: runArgs})
 	if err != nil {
-		return "", fmt.Errorf("workflow %q failed: %w%s", wf.Meta.Name, err, trees.summary())
+		return "", fmt.Errorf("workflow %q failed: %w%s", wf.Meta.Name, err, trees.Summary())
 	}
-	return formatWorkflowResult(wf.Meta.Name, result) + trees.summary(), nil
+	return formatWorkflowResult(wf.Meta.Name, result) + trees.Summary(), nil
 }
 
 func formatWorkflowResult(name string, result interface{}) string {

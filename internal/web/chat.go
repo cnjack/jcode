@@ -636,14 +636,15 @@ func (s *Server) submitMessageWithOptions(
 
 	handedOff = true
 	go func() {
-		if treeRelease != nil {
-			defer treeRelease()
-		}
 		defer runCancel()
 		s.setTaskStatus(eng, true)
 		defer func() {
 			if inbox != nil {
 				inbox.Close()
+			}
+			// Release before publishing idle or admitting a follow-up turn.
+			if treeRelease != nil {
+				treeRelease()
 			}
 			// Tear down only if this run is still the current one. If a newer turn
 			// on the same engine has already taken over (runGen advanced) it now

@@ -23,7 +23,7 @@ func GitSnapshot(ctx context.Context, dir string) string {
 	if !filepath.IsAbs(path) {
 		return ""
 	}
-	st, err := os.Lstat(path)
+	st, err := os.Stat(path)
 	if err != nil || !st.Mode().IsRegular() {
 		return ""
 	}
@@ -32,6 +32,10 @@ func GitSnapshot(ctx context.Context, dir string) string {
 		return ""
 	}
 	defer func() { _ = index.Close() }()
+	actual, err := index.Stat()
+	if err != nil || !actual.Mode().IsRegular() || !os.SameFile(st, actual) {
+		return ""
+	}
 	temp, err := os.MkdirTemp("", "jcode-git-")
 	if err != nil {
 		return ""

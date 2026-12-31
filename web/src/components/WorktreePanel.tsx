@@ -95,7 +95,9 @@ export function WorktreePanel({ session, close }: { session: string; close: () =
 
   async function create() {
     if (!preview || running) return
+    const current = seq.current
     const created = await api.worktreeAction(session, { action: 'create', branch: branch.trim(), base: preview.plan.base })
+    if (seq.current !== current) return
     setBranch('')
     await open(created.path, carry ? handoff.trim() : '')
   }
@@ -111,16 +113,17 @@ export function WorktreePanel({ session, close }: { session: string; close: () =
     await load(selected)
   }
 
+  const dismiss = () => { seq.current++; close() }
   const p = preview?.plan
   return (
-    <dialog ref={dialog} aria-label={t('worktree.title')} onCancel={close}
+    <dialog ref={dialog} aria-label={t('worktree.title')} onCancel={dismiss}
       className="m-auto w-[min(95vw,44rem)] max-w-none rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-surface)] p-0 text-[var(--color-foreground)] shadow-[var(--shadow-lg)] backdrop:bg-[color-mix(in_srgb,var(--color-background)_60%,transparent)]">
       <div className="flex max-h-[87dvh] flex-col">
         <header className="flex items-center gap-3 border-b border-[var(--color-border)] px-4 py-3">
           <FolderPlusIcon className="h-4 w-4" />
           <h2 className="flex-1 text-sm font-semibold">{t('worktree.title')}</h2>
           <button type="button" className={button} disabled={busy} aria-label={t('worktree.refresh')} onClick={() => void act(() => load(selected))}><ArrowPathIcon className="h-4 w-4" /></button>
-          <button type="button" aria-label={t('common.close')} onClick={close}><XMarkIcon className="h-4 w-4" /></button>
+          <button type="button" aria-label={t('common.close')} onClick={dismiss}><XMarkIcon className="h-4 w-4" /></button>
         </header>
         {error && <p role="alert" className="px-4 pt-3 text-xs text-[var(--color-error-fg)] [overflow-wrap:anywhere]">{error}</p>}
         <div className="min-w-0 space-y-4 overflow-y-auto p-4 text-xs">

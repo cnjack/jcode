@@ -34,7 +34,7 @@ const (
 // FlowSpawnDeps carry what NewFlowSpawn needs to build and run a subagent. Env and
 // ModelFactory are required.
 type FlowSpawnDeps struct {
-	trees        *flowTrees
+	Worktrees    *FlowWorktrees
 	Env          *Env
 	ModelFactory *internalmodel.ModelFactory
 	Recorder     *session.Recorder

@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -114,22 +116,88 @@ func (f *treeFiles) WriteFile(ctx context.Context, path string, data []byte, per
 	return f.root.Rename(temp, rel)
 }
 
-// flowTrees belongs to a single workflow_run invocation. It keeps paths
-// discoverable even for structured results or if another stage fails.
-type flowTrees struct {
-	mu   sync.Mutex
-	rows []string
+// ListDirectory serves read on directories without exposing a shell.
+func (f *treeFiles) ListDirectory(ctx context.Context, path string) (string, error) {
+	rel, err := f.relative(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	dir, err := f.root.Open(rel)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = dir.Close() }()
+	var out strings.Builder
+	fmt.Fprintf(&out, "Directory %s\n", path)
+	for count := 0; count < 512; count++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		entries, err := dir.ReadDir(1)
+		if errors.Is(err, io.EOF) {
+			return out.String(), nil
+		}
+		if err != nil {
+			return "", err
+		}
+		entry := entries[0]
+		if strings.EqualFold(entry.Name(), ".git") || (!entry.IsDir() && !entry.Type().IsRegular()) {
+			continue
+		}
+		name := entry.Name()
+		if entry.IsDir() {
+			name += "/"
+		}
+		out.WriteString(strconv.Quote(name) + "\n")
+	}
+	out.WriteString("[directory listing limited to 512 entries]\n")
+	return out.String(), nil
 }
 
-func (f *flowTrees) note(r worktree.Record) {
+// FlowWorktrees belongs to one workflow invocation. Close registration and
+// drain only in-flight checkout creation, not agents or model calls.
+type FlowWorktrees struct {
+	mu      sync.Mutex
+	closed  bool
+	pending sync.WaitGroup
+	rows    []string
+}
+
+func (f *FlowWorktrees) begin() bool {
 	if f == nil {
+		return true
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed {
+		return false
+	}
+	f.pending.Add(1)
+	return true
+}
+
+func (f *FlowWorktrees) finish(r worktree.Record) {
+	if f == nil {
+		return
+	}
+	defer f.pending.Done()
+	if r.ID == "" {
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.rows = append(f.rows, fmt.Sprintf("%s · %s · %s", r.ID, r.Branch, r.Path))
+	row := fmt.Sprintf("%s · %s · %s", r.ID, r.Branch, r.Path)
+	if r.Issue != "" {
+		row += " · " + r.Issue
+	}
+	f.rows = append(f.rows, row)
 }
-func (f *flowTrees) summary() string {
+
+func (f *FlowWorktrees) Summary() string {
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
+	f.pending.Wait()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.rows) == 0 {
@@ -158,11 +226,14 @@ func (d FlowSpawnDeps) isolatedEnv(ctx context.Context) (*Env, func(), error) {
 		return nil, nil, err
 	}
 	m := worktree.Default()
+	if !d.Worktrees.begin() {
+		return nil, nil, errors.New("workflow has finished")
+	}
 	r, err := m.Create(ctx, source, owner, p.Base, "")
+	d.Worktrees.finish(r)
 	if err != nil {
 		return nil, nil, err
 	}
-	d.trees.note(r)
 	release, err := m.Use(ctx, r)
 	if err != nil {
 		return nil, nil, err

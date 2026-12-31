@@ -136,17 +136,30 @@ func (m *Manager) read(id string) (Record, error) {
 	return r, nil
 }
 
-func (m *Manager) repoLock(common string) (func(), error) {
+func (m *Manager) repoLock(ctx context.Context, common string) (func(), error) {
 	dir, err := m.folder("locks")
 	if err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256([]byte(common))
-	l, err := filelock.Acquire(filepath.Join(dir, hex.EncodeToString(sum[:])+".repo"))
-	if err != nil {
-		return nil, fmt.Errorf("lock repository: %w", err)
+	path := filepath.Join(dir, hex.EncodeToString(sum[:])+".repo")
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		l, ok, err := filelock.Try(path)
+		if err != nil {
+			return nil, fmt.Errorf("lock repository: %w", err)
+		}
+		if ok {
+			return func() { _ = l.Release() }, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
-	return func() { _ = l.Release() }, nil
 }
 
 func (m *Manager) Create(ctx context.Context, source, owner, base, branch string) (Record, error) {
@@ -164,7 +177,7 @@ func (m *Manager) Create(ctx context.Context, source, owner, base, branch string
 	if inside(root, dir) || inside(filepath.Dir(dir), root) {
 		return Record{}, errors.New("choose the original repository outside managed worktree storage")
 	}
-	unlock, err := m.repoLock(common)
+	unlock, err := m.repoLock(ctx, common)
 	if err != nil {
 		return Record{}, err
 	}
@@ -228,7 +241,7 @@ func inside(dir, path string) bool {
 	return err == nil && (rel == "." || filepath.IsLocal(rel))
 }
 
-func verify(ctx context.Context, r Record) error {
+func verifyOwnership(ctx context.Context, r Record) error {
 	if r.GitDir == "" || r.Issue != "" {
 		return errChanged
 	}
@@ -262,6 +275,13 @@ func verify(ctx context.Context, r Record) error {
 	if err != nil || filepath.Clean(strings.TrimSuffix(string(back), "\n")) != filepath.Join(r.Path, ".git") {
 		return errChanged
 	}
+	return nil
+}
+
+func verify(ctx context.Context, r Record) error {
+	if err := verifyOwnership(ctx, r); err != nil {
+		return err
+	}
 	branch, err := git(ctx, r.Path, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil || branch != "refs/heads/"+r.Branch {
 		return errChanged
@@ -271,6 +291,12 @@ func verify(ctx context.Context, r Record) error {
 
 // Lookup scopes a record to its original project or the exact working tree.
 func (m *Manager) Lookup(ctx context.Context, project, id string) (Record, error) {
+	return m.lookup(ctx, project, id, verify)
+}
+
+type validator func(context.Context, Record) error
+
+func (m *Manager) lookup(ctx context.Context, project, id string, check validator) (Record, error) {
 	r, err := m.read(id)
 	if err != nil {
 		return Record{}, err
@@ -279,7 +305,7 @@ func (m *Manager) Lookup(ctx context.Context, project, id string) (Record, error
 	if err != nil || (root != r.Source && root != r.Path) {
 		return Record{}, errUnknown
 	}
-	if err := verify(ctx, r); err != nil {
+	if err := check(ctx, r); err != nil {
 		return r, err
 	}
 	return r, nil
@@ -326,6 +352,10 @@ func (m *Manager) List(ctx context.Context, project string) ([]Record, error) {
 
 // Use owns the tree for a single agent or operation, even across processes.
 func (m *Manager) Use(ctx context.Context, r Record) (func(), error) {
+	return m.use(ctx, r, verify)
+}
+
+func (m *Manager) use(ctx context.Context, r Record, check validator) (func(), error) {
 	if !validID.MatchString(r.ID) {
 		return nil, errUnknown
 	}
@@ -341,7 +371,7 @@ func (m *Manager) Use(ctx context.Context, r Record) (func(), error) {
 		return nil, errUsed
 	}
 	unlock := func() { _ = l.Release() }
-	actual, err := m.Lookup(ctx, r.Source, r.ID)
+	actual, err := m.lookup(ctx, r.Source, r.ID, check)
 	if err != nil || r != actual {
 		unlock()
 		return nil, errChanged
@@ -359,7 +389,7 @@ func (m *Manager) Move(ctx context.Context, project, id, owner string, archive b
 	if r.Owner != owner || r.Archived == archive {
 		return r, errChanged
 	}
-	unlock, err := m.repoLock(r.Common)
+	unlock, err := m.repoLock(ctx, r.Common)
 	if err != nil {
 		return r, err
 	}
@@ -395,7 +425,7 @@ func (m *Manager) recoverMove(ctx context.Context, r Record) (Record, bool) {
 	if _, err := os.Lstat(r.Path); !os.IsNotExist(err) {
 		return r, false
 	}
-	unlock, err := m.repoLock(r.Common)
+	unlock, err := m.repoLock(ctx, r.Common)
 	if err != nil {
 		return r, false
 	}

@@ -1,7 +1,9 @@
 package worktree
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -309,5 +311,57 @@ func TestReplacedOwnerCannotBeRecycled(t *testing.T) {
 	put(t, r.GitDir, "jcode-owner", "someone-else")
 	if _, err := m.Move(t.Context(), root, r.ID, r.Owner, true); err == nil {
 		t.Fatal("moved someone else's tree")
+	}
+}
+
+func TestChatMayRepairChangedBranchWithoutAcceptingIt(t *testing.T) {
+	root, m := fixture(t)
+	r := begin(t, m, root, "recorded")
+	for _, args := range [][]string{{"switch", "-c", "different"}, {"switch", "--detach"}} {
+		run(t, r.Path, args...)
+		release, err := m.AcquirePath(t.Context(), r.Path)
+		if err != nil || release == nil {
+			t.Fatal(err)
+		}
+		release()
+		if _, err := m.Use(t.Context(), r); err == nil {
+			t.Fatal("granted strict lease")
+		}
+		if _, err := m.Move(t.Context(), root, r.ID, r.Owner, true); err == nil {
+			t.Fatal("recycled changed branch")
+		}
+	}
+	put(t, r.GitDir, "jcode-owner", "other")
+	if _, err := m.AcquirePath(t.Context(), r.Path); err == nil {
+		t.Fatal("lost ownership check")
+	}
+}
+func TestWorktreeOutputCopyBound(t *testing.T) {
+	var out capped
+	_, err := io.Copy(&out, io.LimitReader(bytes.NewReader(make([]byte, 5<<20)), 5<<20))
+	if err == nil || len(out.String()) > 4<<20 {
+		t.Fatalf("exceeded output cap: %v", err)
+	}
+}
+
+func TestWorktreeCreationLockCancellation(t *testing.T) {
+	root, m := fixture(t)
+	plan, err := Preview(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, common, err := repository(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := m.repoLock(t.Context(), common)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	if _, err := m.Create(ctx, root, "owner", plan.Base, "queued"); err == nil || ctx.Err() == nil {
+		t.Fatal("did not stop")
 	}
 }

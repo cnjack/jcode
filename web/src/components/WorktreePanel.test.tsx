@@ -70,6 +70,17 @@ describe('Isolated task picker', () => {
     expect(outbox.enqueue).not.toHaveBeenCalled()
   })
 
+  it('does not switch when creation finishes after dismissal', async () => {
+    let finish!: (record: typeof row) => void
+    vi.mocked(api.worktreeAction).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    show()
+    fireEvent.click(await screen.findByText('Create isolated task'))
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    finish(row)
+    await waitFor(() => expect((screen.getByText('Create isolated task') as HTMLButtonElement).disabled).toBe(false))
+    expect(openWorktree).not.toHaveBeenCalled()
+  })
+
   it('shows expired reviews and disables acceptance for binary files', async () => {
     vi.mocked(api.worktrees).mockResolvedValue({ plan, trees: [{ ...row, review: 'older' }] })
     vi.mocked(api.worktreeChanges).mockResolvedValue({
