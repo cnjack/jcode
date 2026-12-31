@@ -20,7 +20,7 @@ type Totals struct {
 	Reasoning  int64 `json:"reasoning"`
 	CacheWrite int64 `json:"cache_write"`
 	Calls      int64 `json:"calls"`
-	Turns      int64 `json:"turns"` // number of recorded events
+	Turns      int64 `json:"turns"` // unique model turns plus legacy rollups
 }
 
 // DayBucket is one day's rolled-up usage.
@@ -60,8 +60,16 @@ func Aggregate(events []Event, today string) Aggregated {
 	byModel := map[string]int64{}
 	byProject := map[string]int64{}
 	anyCacheSeen := false
+	turns := make(map[string]bool)
+	calls := make(map[string]bool)
 
 	for _, ev := range events {
+		if ev.CallID != "" {
+			if calls[ev.CallID] {
+				continue
+			}
+			calls[ev.CallID] = true
+		}
 		if ev.CacheSeen {
 			anyCacheSeen = true
 		}
@@ -72,7 +80,12 @@ func Aggregate(events []Event, today string) Aggregated {
 		agg.Totals.Reasoning += int64(ev.Reasoning)
 		agg.Totals.CacheWrite += int64(ev.CacheWrite)
 		agg.Totals.Calls += int64(ev.Calls)
-		agg.Totals.Turns++
+		// Titles and manual summaries have calls but no user turn.
+		first := (ev.TurnID == "" && ev.CallID == "") || (ev.TurnID != "" && !turns[ev.TurnID])
+		if first {
+			agg.Totals.Turns++
+			turns[ev.TurnID] = true
+		}
 
 		d := agg.Days[ev.Date]
 		if d == nil {
@@ -80,7 +93,9 @@ func Aggregate(events []Event, today string) Aggregated {
 			agg.Days[ev.Date] = d
 		}
 		d.Tokens += int64(ev.Total)
-		d.Turns++
+		if first {
+			d.Turns++
+		}
 		d.Calls += int64(ev.Calls)
 
 		if ev.Model != "" {

@@ -128,6 +128,12 @@ export const api = {
       body: JSON.stringify(prefs),
     }),
   usageStats: (days = 30) => request<UsageStats>(`/api/usage/stats?days=${days}`),
+  sessionSpending: (id: string, detail = false) =>
+    request<import('./types').SessionSpending>(`/api/tasks/${encodeURIComponent(id)}/budget${detail ? '?detail=1' : ''}`),
+  setSessionLimit: (id: string, limit: number) =>
+    request<import('./types').SessionSpending>(`/api/tasks/${encodeURIComponent(id)}/budget?detail=1`, {
+      method: 'PATCH', body: JSON.stringify({ limit }),
+    }),
   taskStats: (id: string, checkpoint = false) =>
     request<TaskStats>(`/api/tasks/${encodeURIComponent(id)}/stats` + (checkpoint ? '?checkpoint=1' : '')),
   uploadTaskFile: (taskId: string, file: File) => {

@@ -26,7 +26,11 @@ func attachTitleRefiner(ctx context.Context, rec *session.Recorder) {
 		// Bind the session identity NOW: the goroutine may outlive a /resume
 		// that re-points this recorder at another session (SetTitleFor drops
 		// the title when the ids no longer match).
-		id, project := rec.UUID(), rec.Project()
+		id := rec.UUID()
+		ledger := rec.UsageLedgerFor(id)
+		if id == "" || ledger == nil {
+			return
+		}
 		go func() {
 			// Never let title polish break or outlive-block a session; detach
 			// from the turn's cancellation but keep a hard timeout.
@@ -43,29 +47,10 @@ func attachTitleRefiner(ctx context.Context, rec *session.Recorder) {
 				config.Logger().Printf("[title] small model init failed: %v", err)
 				return
 			}
-			tracker := &internalmodel.TokenUsage{}
-			tctx = internalmodel.WithTokenTracker(tctx, tracker)
+			tctx = usage.WithSource(usage.WithLedger(tctx, ledger, "", nil), "title", "")
 			title := internalmodel.GenerateSessionTitle(tctx, cm, firstUserMsg)
-			if title == "" {
-				return
-			}
-			rec.SetTitleFor(id, title)
-			// Attribute the spend to the small model and to the session the
-			// message belonged to, not whatever the recorder points at now.
-			if d := tracker.GetFull(); d.TotalTokens > 0 {
-				usage.RecordEvent(usage.Event{
-					Session:    id,
-					Project:    project,
-					Model:      internalmodel.BareModelID(cfg.SmallModel),
-					Prompt:     d.PromptTokens,
-					Completion: d.CompletionTokens,
-					Cached:     d.CachedTokens,
-					Reasoning:  d.ReasoningTokens,
-					CacheWrite: d.CacheWriteTokens,
-					Total:      d.TotalTokens,
-					Calls:      d.CallCount,
-					CacheSeen:  tracker.CacheObserved(),
-				})
+			if title != "" {
+				rec.SetTitleFor(id, title)
 			}
 		}()
 	})

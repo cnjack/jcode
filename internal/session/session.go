@@ -17,6 +17,7 @@ import (
 	"github.com/cnjack/jcode/internal/artifact"
 	"github.com/cnjack/jcode/internal/config"
 	"github.com/cnjack/jcode/internal/model/responsemeta"
+	"github.com/cnjack/jcode/internal/usage"
 )
 
 // EntryType identifies the kind of JSONL record.
@@ -632,6 +633,7 @@ func openPrivateSessionAppend(path string) (*os.File, error) {
 // sessions with no conversation are never persisted.
 // Call Close() (or defer it) to finalize.
 type Recorder struct {
+	ledger        *usage.Ledger
 	uuid          string
 	project       string
 	workspaceKind WorkspaceKind
@@ -676,6 +678,30 @@ func NewRecorder(project, provider, model string) (*Recorder, error) {
 		model:         model,
 		startTime:     time.Now(),
 	}, nil
+}
+
+// UsageLedger stays with this conversation across model and agent rebuilds.
+// A detached worker keeps the original pointer even if the TUI later resumes
+// another session using the same recorder.
+func (r *Recorder) UsageLedger() *usage.Ledger {
+	return r.UsageLedgerFor("")
+}
+
+// UsageLedgerFor binds the caller's requested UUID and the ledger under the
+// same lock so a concurrent resume cannot redirect a budget change.
+func (r *Recorder) UsageLedgerFor(id string) *usage.Ledger {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if id != "" && id != r.uuid {
+		return nil
+	}
+	if r.ledger == nil {
+		r.ledger = usage.NewLedger(usage.Default(), r.uuid, r.project, r.resuming)
+	}
+	return r.ledger
 }
 
 // UUID returns the session identifier. Locked because SetUUID can update it
@@ -789,6 +815,9 @@ func (r *Recorder) SetUUID(id string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.uuid != id {
+		r.ledger = nil
+	}
 	r.uuid = id
 	r.toolOverrides = nil
 	r.toolOverridesLoaded = false

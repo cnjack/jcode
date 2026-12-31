@@ -15,6 +15,7 @@ import (
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cnjack/jcode/internal/config"
+	"github.com/cnjack/jcode/internal/usage"
 	openai "github.com/sashabaranov/go-openai"
 )
 
@@ -47,10 +48,13 @@ const (
 	ErrCategoryFatal
 	// ErrCategoryRequestSize indicates a gateway body limit independent of model tokens.
 	ErrCategoryRequestSize
+	ErrCategorySessionBudget
 )
 
 func (c APIErrorCategory) String() string {
 	switch c {
+	case ErrCategorySessionBudget:
+		return "session_budget"
 	case ErrCategoryTransient:
 		return "transient"
 	case ErrCategoryRateLimit:
@@ -157,6 +161,9 @@ func ClassifyError(err error) APIErrorCategory {
 		return ErrCategoryFatal
 	}
 
+	if errors.Is(err, usage.ErrLimit) {
+		return ErrCategorySessionBudget
+	}
 	if unpurchasedModel(err) {
 		return ErrCategoryQuota
 	}
@@ -352,6 +359,7 @@ func ShouldRetryModelCall(ctx context.Context, retryCtx *adk.RetryContext) *adk.
 	if retryCtx.OutputMessage != nil {
 		return &adk.RetryDecision{}
 	}
+	usage.MarkRetry(ctx)
 	return &adk.RetryDecision{Retry: true}
 }
 
@@ -658,6 +666,8 @@ func FormatAPIError(err error, attempt, maxRetries int) string {
 		return fmt.Sprintf("Rate limited (attempt %d/%d). Retrying with backoff...", attempt, maxRetries)
 	case ErrCategoryTransient:
 		return fmt.Sprintf("Temporary API error (attempt %d/%d). Retrying...", attempt, maxRetries)
+	case ErrCategorySessionBudget:
+		return usage.LimitHelp
 	case ErrCategoryRequestSize:
 		return requestSizeHelp
 	case ErrCategoryContextOverflow:
@@ -740,6 +750,8 @@ func FriendlyAPIError(err error, provider, model string) string {
 		return fmt.Sprintf("The API key%s was rejected. Check the key in ~/.jcode/config.json "+
 			"(or the provider's env var), then try again.", where)
 
+	case ErrCategorySessionBudget:
+		return usage.LimitHelp
 	case ErrCategoryRequestSize:
 		return requestSizeHelp
 	case ErrCategoryContextOverflow:

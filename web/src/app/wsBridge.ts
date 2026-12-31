@@ -67,7 +67,7 @@ export function createWSHandlers(
     }
     dispatch(chatActions.agentDone(data
       ? {
-          error: suppressRemoteError ? undefined : data.error,
+          error: suppressRemoteError ? undefined : data.code === 'session_budget' ? i18n.t('spending.continue') : data.error,
           detail: suppressRemoteError ? undefined : data.detail,
           stopped: data.stopped,
         }

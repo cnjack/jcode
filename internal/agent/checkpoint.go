@@ -116,7 +116,7 @@ func generateCheckpoint(ctx context.Context, cm einomodel.BaseChatModel, history
 	if err != nil {
 		return history, c, "", 0, fmt.Errorf("initialize history summary: %w", err)
 	}
-	_, out, err := mw.BeforeModelRewriteState(internalmodel.WithProviderAgentInitiated(ctx), &adk.ChatModelAgentState{Messages: history[:split]}, nil)
+	_, out, err := mw.BeforeModelRewriteState(internalmodel.WithProviderAgentInitiated(usage.WithSource(ctx, "summary", "")), &adk.ChatModelAgentState{Messages: history[:split]}, nil)
 	if err != nil {
 		return history, c, "", 0, fmt.Errorf("summarize earlier conversation: %w", err)
 	}

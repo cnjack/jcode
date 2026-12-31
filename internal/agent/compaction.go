@@ -12,6 +12,7 @@ import (
 
 	"github.com/cnjack/jcode/internal/config"
 	internalmodel "github.com/cnjack/jcode/internal/model"
+	"github.com/cnjack/jcode/internal/usage"
 )
 
 // CompactionStrategy decides when and how to compact conversation history.
@@ -98,7 +99,7 @@ func (s *ThresholdCompactionStrategy) Compact(ctx context.Context, messages []*s
 		{Role: schema.User, Content: sb.String()},
 	}
 
-	ctx = internalmodel.WithProviderAgentInitiated(ctx)
+	ctx = internalmodel.WithProviderAgentInitiated(usage.WithSource(ctx, "summary", ""))
 	summaryMsg, err := s.summarizer.Generate(ctx, summaryInput)
 	if err != nil {
 		config.Logger().Printf("[compaction] summarisation failed: %v", err)

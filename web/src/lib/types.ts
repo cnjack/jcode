@@ -689,7 +689,42 @@ export interface TaskStats {
   }
 }
 
+export interface RequestUsage {
+  call_id?: string
+  turn_id?: string
+  model?: string
+  provider?: string
+  source?: string
+  worker?: string
+  status?: string
+  attempt?: number
+  basis?: string
+  total: number
+  prompt: number
+  completion: number
+  cached: number
+  cache_write?: number
+  reserved?: number
+  usd?: number
+  ts: number
+}
+export interface SessionSpending {
+  total: number
+  reported: number
+  estimated: number
+  unknown: number
+  unpriced: number
+  priced_usd: number
+  calls: number
+  limit: number
+  reserved: number
+  shortfall?: number
+  unavailable?: boolean
+  recent?: RequestUsage[]
+}
+
 export interface UsageStats {
+  spending?: SessionSpending
   range_days: number
   totals: UsageTotals
   active_days: number

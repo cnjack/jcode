@@ -65,8 +65,15 @@ func Run(
 	tokenUsage *internalmodel.TokenUsage,
 ) (result RunResult) {
 	ctx = toolpolicy.WithRunID(ctx, nextRunID(rec))
-	if rec != nil && rec.UUID() != "" {
-		ctx = internalmodel.WithProviderSessionID(ctx, rec.UUID())
+	if rec != nil {
+		if id := rec.UUID(); id != "" {
+			ledger := rec.UsageLedgerFor(id)
+			if ledger == nil {
+				return RunResult{Err: fmt.Errorf("start run: session changed while preparing model usage")}
+			}
+			ctx = internalmodel.WithProviderSessionID(ctx, id)
+			ctx = usage.WithLedger(ctx, ledger, toolpolicy.RunIDFromContext(ctx), goalStore.BindTokenRecorder)
+		}
 	}
 	if tracer != nil {
 		ctx = tracer.WithNewTrace(ctx, "coding_agent", messages)
@@ -121,7 +128,9 @@ func Run(
 	// before stopping is not dropped from the usage log. recordUsageTurn is
 	// nil-tracker and zero-delta guarded, so a no-op turn records nothing.
 	turnModel, _ := ctx.Value(turnModelKey{}).(config.ModelRef)
-	defer recordUsageTurn(tokenUsage, startSnap, rec, turnModel.Model)
+	if !usage.HasLedger(ctx) {
+		defer recordUsageTurn(tokenUsage, startSnap, rec, turnModel.Model)
+	}
 	// Resolve the context limit once (config + registry lookup) and reuse it for
 	// every live update below.
 	ctxLimit := modelContextLimit(turnModel)
@@ -187,9 +196,6 @@ continuationLoop:
 			h.OnAgentDone(result.Err)
 			return result
 		default:
-		}
-		if goalStore != nil && tokenUsage != nil {
-			goalStore.RecordTokens(tokenUsage.GetLastTotal())
 		}
 
 		todoIncomplete := todoStore != nil && todoStore.HasIncomplete()

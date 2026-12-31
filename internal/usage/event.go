@@ -1,6 +1,6 @@
 // Package usage records and aggregates token-usage statistics across all jcode
 // surfaces (TUI, web, ACP). It uses an append-only JSON-lines event log
-// (~/.jcode/usage/events.jsonl), one line per agent turn. Append-only writes
+// (~/.jcode/usage/events.jsonl), one line per model request (legacy logs use turns). Append-only writes
 // are atomic for small records under O_APPEND, so multiple jcode processes can
 // record concurrently without a read-modify-write race; all derived metrics are
 // computed at read time by Aggregate.
@@ -18,21 +18,31 @@ import (
 	"github.com/cnjack/jcode/internal/config"
 )
 
-// Event is a single recorded agent turn's token usage. Token fields are the
-// per-turn delta (not cumulative).
+// Event records the delta for one inference or, for legacy logs, one turn.
 type Event struct {
-	TS         int64  `json:"ts"`   // unix seconds
-	Date       string `json:"date"` // YYYY-MM-DD, local time
-	Project    string `json:"project,omitempty"`
-	Session    string `json:"session,omitempty"` // session UUID
-	Model      string `json:"model,omitempty"`
-	Prompt     int    `json:"prompt"`
-	Completion int    `json:"completion"`
-	Cached     int    `json:"cached"`
-	Reasoning  int    `json:"reasoning,omitempty"`
-	CacheWrite int    `json:"cache_write,omitempty"`
-	Total      int    `json:"total"`
-	Calls      int    `json:"calls,omitempty"` // API calls in this turn
+	CallID     string   `json:"call_id,omitempty"`
+	TurnID     string   `json:"turn_id,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	Worker     string   `json:"worker,omitempty"`
+	Provider   string   `json:"provider,omitempty"`
+	Attempt    int      `json:"attempt,omitempty"`
+	Status     string   `json:"status,omitempty"`
+	Basis      string   `json:"basis,omitempty"`
+	Reserved   int64    `json:"reserved,omitempty"`
+	USD        *float64 `json:"usd,omitempty"`
+	Price      *Price   `json:"price_per_million,omitempty"`
+	TS         int64    `json:"ts"`   // unix seconds
+	Date       string   `json:"date"` // YYYY-MM-DD, local time
+	Project    string   `json:"project,omitempty"`
+	Session    string   `json:"session,omitempty"` // session UUID
+	Model      string   `json:"model,omitempty"`
+	Prompt     int      `json:"prompt"`
+	Completion int      `json:"completion"`
+	Cached     int      `json:"cached"`
+	Reasoning  int      `json:"reasoning,omitempty"`
+	CacheWrite int      `json:"cache_write,omitempty"`
+	Total      int      `json:"total"`
+	Calls      int      `json:"calls,omitempty"` // API calls in this turn
 	// CacheSeen is true when the provider reported a prompt_tokens_details object
 	// during the turn (caching supported), even if cached==0. Lets stats show "—"
 	// vs a real 0% without conflating "unsupported" with "supported, no hit".
@@ -62,19 +72,18 @@ func NewStore(path string) *Store { return &Store{path: path} }
 
 var (
 	defaultStore *Store
-	defaultOnce  sync.Once
+	defaultMu    sync.Mutex
 )
 
 // Default returns the process-wide store bound to ~/.jcode/usage/events.jsonl.
 // If the path cannot be resolved, the returned store is a no-op.
 func Default() *Store {
-	defaultOnce.Do(func() {
-		path, err := config.UsageEventsPath()
-		if err != nil {
-			path = ""
-		}
+	path, _ := config.UsageEventsPath()
+	defaultMu.Lock()
+	defer defaultMu.Unlock()
+	if defaultStore == nil || defaultStore.path != path {
 		defaultStore = &Store{path: path}
-	})
+	}
 	return defaultStore
 }
 
@@ -84,7 +93,7 @@ func (s *Store) Record(ev Event) error {
 	if s == nil || s.path == "" {
 		return nil
 	}
-	if ev.Total <= 0 && ev.Prompt <= 0 && ev.Completion <= 0 {
+	if ev.CallID == "" && ev.Total <= 0 && ev.Prompt <= 0 && ev.Completion <= 0 {
 		return nil
 	}
 	line, err := json.Marshal(ev)
@@ -111,6 +120,10 @@ func (s *Store) Record(ev Event) error {
 // everything. A missing log file yields an empty slice, not an error.
 // Malformed lines are skipped so a single bad write can't break stats.
 func (s *Store) Load(since string) ([]Event, error) {
+	return s.load(since, "")
+}
+
+func (s *Store) load(since, session string) ([]Event, error) {
 	if s == nil || s.path == "" {
 		return nil, nil
 	}
@@ -124,11 +137,13 @@ func (s *Store) Load(since string) ([]Event, error) {
 	defer func() { _ = f.Close() }()
 
 	var out []Event
+	seen := make(map[string]bool)
+	key := []byte(session)
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		line := bytes.TrimSpace(sc.Bytes())
-		if len(line) == 0 {
+		if len(line) == 0 || (session != "" && !bytes.Contains(line, key)) {
 			continue
 		}
 		var ev Event
@@ -137,6 +152,15 @@ func (s *Store) Load(since string) ([]Event, error) {
 		}
 		if since != "" && ev.Date < since {
 			continue
+		}
+		if session != "" && ev.Session != session {
+			continue
+		}
+		if ev.CallID != "" {
+			if seen[ev.CallID] {
+				continue
+			}
+			seen[ev.CallID] = true
 		}
 		out = append(out, ev)
 	}

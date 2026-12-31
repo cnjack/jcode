@@ -19,6 +19,7 @@ import (
 	"github.com/cnjack/jcode/internal/session"
 	"github.com/cnjack/jcode/internal/telemetry"
 	"github.com/cnjack/jcode/internal/toolpolicy"
+	"github.com/cnjack/jcode/internal/usage"
 )
 
 // This file wires jcode's agent machinery to the pure flow engine. It lives in the
@@ -180,7 +181,8 @@ func flowAgentHandlers() []adk.ChatModelAgentMiddleware {
 // not treat the partial text as a successful result.
 func runFlowAgent(ctx context.Context, ag *adk.ChatModelAgent, messages []adk.Message) (string, int64, error) {
 	tokenUsage := &internalmodel.TokenUsage{}
-	ctx = internalmodel.WithTokenTracker(ctx, tokenUsage)
+	workerID, _ := ctx.Value(taskContextKey{}).(string)
+	ctx = internalmodel.WithTokenTracker(usage.WithSource(ctx, "flow", workerID), tokenUsage)
 	input := &adk.AgentInput{Messages: messages, EnableStreaming: true}
 
 	var sb strings.Builder

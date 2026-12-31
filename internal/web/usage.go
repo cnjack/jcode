@@ -1,6 +1,8 @@
 package web
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -52,6 +54,7 @@ func (s *Server) handleUsageStats(w http.ResponseWriter, r *http.Request) {
 
 	resp := map[string]any{
 		"range_days": days,
+		"spending":   usage.Summarize(windowEvents),
 		"totals": map[string]any{
 			"total_tokens":       win.Totals.Total,
 			"prompt_tokens":      win.Totals.Prompt,
@@ -75,6 +78,47 @@ func (s *Server) handleUsageStats(w http.ResponseWriter, r *http.Request) {
 		"by_project":      win.ByProject,
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// handleSessionBudget never activates an engine. In particular an old
+// browser tab cannot change the limit for a newly foregrounded task.
+func (s *Server) handleSessionBudget(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	id := r.PathValue("id")
+	eng := s.resolveEngine(id)
+	if eng == nil || id == "" || eng.recUUID() != id {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session is not active"})
+		return
+	}
+	eng.emu.Lock()
+	rec := eng.recorder
+	eng.emu.Unlock()
+	ledger := rec.UsageLedgerFor(id)
+	if ledger == nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "session changed"})
+		return
+	}
+	if r.Method == http.MethodPatch {
+		var input struct {
+			Limit *int64 `json:"limit"`
+		}
+		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		d.DisallowUnknownFields()
+		if err := d.Decode(&input); err != nil || d.Decode(new(any)) != io.EOF || input.Limit == nil || *input.Limit < 0 || *input.Limit > 1<<53-1 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "expected a non-negative integer token limit"})
+			return
+		}
+		if err := ledger.SetLimit(*input.Limit); err != nil {
+			config.Logger().Printf("[usage] save session limit: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not save session limit"})
+			return
+		}
+	}
+	summary := ledger.Snapshot()
+	if r.URL.Query().Get("detail") != "1" {
+		summary.Recent = nil
+	}
+	writeJSON(w, http.StatusOK, summary)
 }
 
 // handleTaskStats returns per-task statistics. For the ACTIVE task (the current

@@ -392,7 +392,8 @@ func (s *subagentTool) runSubagent(ctx context.Context, ag *adk.ChatModelAgent, 
 
 	// Per-agent token tracker for this subagent run.
 	tokenUsage := &internalmodel.TokenUsage{}
-	ctx = internalmodel.WithTokenTracker(ctx, tokenUsage)
+	workerID, _ := ctx.Value(taskContextKey{}).(string)
+	ctx = internalmodel.WithTokenTracker(usage.WithSource(ctx, "subagent", workerID), tokenUsage)
 	reportTokens := func() {
 		_, _, cur := tokenUsage.Get()
 		if s.deps.TaskManager != nil {
@@ -408,7 +409,7 @@ func (s *subagentTool) runSubagent(ctx context.Context, ag *adk.ChatModelAgent, 
 	// so error returns are counted too. The tracker is fresh per run, so its
 	// cumulative snapshot IS this run's delta.
 	defer func() {
-		if s.deps.Recorder == nil {
+		if s.deps.Recorder == nil || usage.HasLedger(ctx) {
 			return
 		}
 		d := tokenUsage.GetFull()

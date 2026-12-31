@@ -72,18 +72,17 @@ func TestGoalStore_RecordTokensUsageOnly(t *testing.T) {
 	s := NewGoalStore()
 	s.Set("obj")
 
-	s.RecordTokens(400)
-	if got := s.Get().TokensUsed; got != 400 {
-		t.Fatalf("tokens used = %d, want 400", got)
+	for _, charge := range []int64{1000, 1100, 1200} {
+		s.RecordTokens(charge)
 	}
-	// Only positive deltas counted (context total can shrink after summarization).
-	s.RecordTokens(300)
-	if got := s.Get().TokensUsed; got != 400 {
-		t.Fatalf("tokens used = %d, want still 400", got)
+	if got := s.Get().TokensUsed; got != 3300 {
+		t.Fatalf("got %d, want 3300", got)
 	}
-	s.RecordTokens(1300)
-	if got := s.Get().TokensUsed; got != 1400 {
-		t.Fatalf("tokens used = %d, want 1400", got)
+	for _, charge := range []int64{1200, 300, 0, -1} {
+		s.RecordTokens(charge)
+	}
+	if got := s.Get().TokensUsed; got != 4800 {
+		t.Fatalf("got %d, want 4800", got)
 	}
 	// Usage is informational only — the goal never leaves Active because of tokens.
 	if !s.IsActive() {
@@ -246,5 +245,16 @@ func TestGoalStore_RestoreFromSnapshotTimestamps(t *testing.T) {
 	g = s.Get()
 	if g.CreatedAt == 0 || g.UpdatedAt == 0 {
 		t.Fatalf("zero timestamps should fall back to now: %+v", g)
+	}
+}
+
+func TestGoalLateWorkerDoesNotChargeReplacement(t *testing.T) {
+	s := NewGoalStore()
+	s.Set("same objective")
+	charge := s.BindTokenRecorder()
+	s.Set("same objective")
+	charge(100)
+	if s.Get().TokensUsed != 0 {
+		t.Fatal("late charge went to replacement")
 	}
 }

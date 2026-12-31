@@ -262,7 +262,7 @@ func (m *Manager) SpawnTeammate(ctx context.Context, cfg SpawnConfig) (string, e
 		return "", fmt.Errorf("spawn teammate: environment factory returned nil")
 	}
 
-	childCtx, cancel := context.WithCancel(context.Background())
+	childCtx, cancel := context.WithCancel(usage.Detach(ctx, "team", agentID))
 	childCtx = WithTeammateContext(childCtx, TeammateIdentity{
 		AgentID:   agentID,
 		AgentName: cfg.Name,
@@ -837,7 +837,7 @@ func (m *Manager) runAgentTurn(ctx context.Context, state *TeammateState) (strin
 
 	// Roll this teammate's per-turn token delta into the global usage log under
 	// the leader's session so team work counts toward global stats.
-	if state.TokenUsage != nil && m.deps.LeaderSessionUUID != "" {
+	if !usage.HasLedger(ctx) && state.TokenUsage != nil && m.deps.LeaderSessionUUID != "" {
 		full := state.TokenUsage.GetFull()
 		delta := full.Minus(state.LastUsage)
 		state.LastUsage = full
