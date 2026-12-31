@@ -318,20 +318,21 @@ type ServerConfig struct {
 	NeedsSetup           bool                                                                  // true when no providers are configured (setup mode)
 	TokenUsage           *model.TokenUsage                                                     // optional: shared token tracker (created when nil)
 	ContextBreakdownFn   func() usage.ContextBreakdown                                         // optional: live per-task context breakdown
-	ToolSearchStats      func() ToolSearchCounts                                               // optional: effective ToolSearch catalog counts for the bootstrap task
-	Automations          *automation.Store                                                     // optional: automation store (nil in setup mode)
-	AuthToken            string                                                                // bearer token required on non-exempt requests when RequireAuth is set
-	RequireAuth          bool                                                                  // enforce token auth (set when bound to a non-loopback host)
-	BrowserManager       *browser.Manager                                                      // optional: process-wide browser-use manager shared with per-task Envs
-	ComputerManager      *computer.Manager                                                     // optional: process-wide computer-use manager shared with per-task Envs
-	MemoryStart          func(context.Context, string) (<-chan error, error)                   // optional: acquire and start one manual local-project memory distillation
-	BLEController        BLEController                                                         // optional: live BLE status-channel toggle (desktop builds)
-	CloudSupervisor      CloudSupervisor                                                       // optional: cloud relay status + live auto_connect toggle
-	ArtifactService      *artifact.Service                                                     // optional: session Artifact registry
-	ArtifactShares       ArtifactSharePublisher                                                // optional: encrypted Cloud artifact publisher
-	CloudCredentials     func() (*cloud.Credentials, error)                                    // optional: injectable credential loader
-	OpenArtifact         ArtifactOpener                                                        // optional: Desktop open/reveal adapter
-	ProviderAuth         ProviderAuthService                                                   // optional: managed provider login service
+	Profiles             *AgentProfiles
+	ToolSearchStats      func() ToolSearchCounts                             // optional: effective ToolSearch catalog counts for the bootstrap task
+	Automations          *automation.Store                                   // optional: automation store (nil in setup mode)
+	AuthToken            string                                              // bearer token required on non-exempt requests when RequireAuth is set
+	RequireAuth          bool                                                // enforce token auth (set when bound to a non-loopback host)
+	BrowserManager       *browser.Manager                                    // optional: process-wide browser-use manager shared with per-task Envs
+	ComputerManager      *computer.Manager                                   // optional: process-wide computer-use manager shared with per-task Envs
+	MemoryStart          func(context.Context, string) (<-chan error, error) // optional: acquire and start one manual local-project memory distillation
+	BLEController        BLEController                                       // optional: live BLE status-channel toggle (desktop builds)
+	CloudSupervisor      CloudSupervisor                                     // optional: cloud relay status + live auto_connect toggle
+	ArtifactService      *artifact.Service                                   // optional: session Artifact registry
+	ArtifactShares       ArtifactSharePublisher                              // optional: encrypted Cloud artifact publisher
+	CloudCredentials     func() (*cloud.Credentials, error)                  // optional: injectable credential loader
+	OpenArtifact         ArtifactOpener                                      // optional: Desktop open/reveal adapter
+	ProviderAuth         ProviderAuthService                                 // optional: managed provider login service
 }
 
 // NewServer creates a new web server.
@@ -360,6 +361,7 @@ func NewServer(cfg *ServerConfig) *Server {
 		EventHandler:         eh,
 		TokenUsage:           cfg.TokenUsage,
 		BreakdownFn:          cfg.ContextBreakdownFn,
+		Profiles:             cfg.Profiles,
 		ToolSearchStats:      cfg.ToolSearchStats,
 		CreateAgent:          cfg.CreateAgent,
 		RebuildForMode:       cfg.RebuildForMode,
@@ -523,6 +525,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("POST /api/model", s.handleSwitchModel)
 	mux.HandleFunc("GET /api/agents", s.handleListAgents)
 	mux.HandleFunc("POST /api/agent", s.handleSwitchAgent)
+	mux.HandleFunc("POST /api/tool-restriction", s.handleToolRestriction)
+	mux.HandleFunc("GET /api/model-profile", s.handleAgentProfile)
 	mux.HandleFunc("POST /api/small-model", s.handleSetSmallModel)
 	mux.HandleFunc("POST /api/image-model", s.handleSetImageModel)
 	mux.HandleFunc("POST /api/mode", s.handleSwitchMode)

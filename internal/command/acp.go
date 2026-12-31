@@ -834,8 +834,8 @@ func (a *acpAgent) buildAgentSession(
 			}
 			return agent.NewAgent(
 				agentCtx, chatModel, staticTools, sysPrompt,
-				approvalState.RequestApproval, nil, handlers,
-				agent.WithMaxIterations(cfg.MaxIterations),
+				approvalState.AgentApproval(cfg, platform), nil, handlers,
+				agent.WithMaxIterations(cfg.MaxIterations), agent.WithDisabledTools(cfg.DisabledTools),
 			)
 		}
 		toolMode := agent.ToolModeNormal
@@ -850,8 +850,8 @@ func (a *acpAgent) buildAgentSession(
 		}
 		return agent.NewAgentWithToolPlan(
 			agentCtx, chatModel, toolPlan, sysPrompt,
-			approvalState.RequestApproval, nil, handlers,
-			agent.WithMaxIterations(cfg.MaxIterations),
+			approvalState.AgentApproval(cfg, platform), nil, handlers,
+			agent.WithMaxIterations(cfg.MaxIterations), agent.WithDisabledTools(cfg.DisabledTools),
 		)
 	}
 	newSessionAgent := func(

@@ -161,17 +161,8 @@ func New(opts Options) *Engine {
 // degrades to the main model so an unset small_model still gets a working
 // reviewer rather than silently disabling it.
 func (e *Engine) resolveModelRef() string {
-	ref := strings.TrimSpace(e.modelOverride)
-	if ref != "" && ref != internalmodel.SmallModelAlias {
-		return ref
-	}
-	if e.cfg != nil && strings.TrimSpace(e.cfg.SmallModel) != "" {
-		return e.cfg.SmallModel
-	}
-	if e.cfg != nil {
-		return e.cfg.Model
-	}
-	return ""
+	ref, _ := internalmodel.ReviewerRef(e.cfg, e.modelOverride)
+	return ref
 }
 
 // Review adjudicates one tool call and records the verdict to the audit log.

@@ -179,6 +179,10 @@ export interface ProductComposerHost {
   uploadDroppedFile?: (taskID: string, file: File) => Promise<UploadedFile>
 
   // ── Branch actions ────────────────────────────────────────────────────────
+  modelProfile?: {
+    label: string
+    open: (select: (provider: string, model: string) => Promise<void>) => void
+  }
   worktreePicker?: { label: string; open: () => void }
   fetchBranches: () => Promise<GitBranchesResult>
   checkoutBranch: (branch: string, create: boolean, strategy: '' | 'stash' | 'force') => Promise<GitCheckoutResult>

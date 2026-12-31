@@ -1965,6 +1965,16 @@ export function ChatInput({
                       )}
                     </div>
 
+                    {host.modelProfile && (
+                      <div className="border-t border-[var(--color-border)] px-1.5 pt-1.5">
+                        <button type="button"
+                          onClick={(e: ReactMouseEvent) => { e.stopPropagation(); setShowModelPicker(false); host.modelProfile?.open(selectModel) }}
+                          className="flex w-full items-center gap-2 rounded-[var(--radius-md)] border-none bg-transparent px-2 py-1.5 text-left text-xs text-[var(--color-foreground)] hover:bg-[var(--color-muted)]">
+                          <WrenchScrewdriverIcon className="h-3.5 w-3.5" />
+                          {host.modelProfile.label}
+                        </button>
+                      </div>
+                    )}
                     {/* Footer → Manage models */}
                     {modelManagement && <div className="border-t border-[var(--color-border)] p-1.5">
                       <button

@@ -77,5 +77,10 @@ func (s *Server) handleSetApprovalReviewConfig(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	// New turns use the reviewer captured by their installed agent.
+	if err := s.rebuildToolAgents(); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "settings saved but reload failed", "code": "agent_refresh_failed"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

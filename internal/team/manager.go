@@ -67,7 +67,8 @@ type TeammateState struct {
 // ManagerDeps holds dependencies injected into the TeamManager.
 // The EnvFactory and ToolBuilder use any for Env to avoid import cycles with tools package.
 type ManagerDeps struct {
-	TuiProgram *tea.Program
+	Restrictions toolpolicy.Restrictions
+	TuiProgram   *tea.Program
 	// EnvFactory creates an isolated Env (any = *tools.Env) given a working directory.
 	EnvFactory func(cwd string) any
 	// ToolBuilder returns tools for a given Env, agent type, and permission mode.
@@ -611,17 +612,19 @@ func (m *Manager) runAgentTurn(ctx context.Context, state *TeammateState) (strin
 	if state.Model != "" && m.deps.ModelFactory != nil {
 		resolved, err := m.deps.ModelFactory(ctx, state.Model)
 		if err != nil {
-			config.Logger().Printf("[team] %s model resolve err: %v", state.Identity.AgentName, err)
-		} else {
-			chatModel = resolved
+			return "", fmt.Errorf("teammate model unavailable: %w", err)
 		}
+		chatModel = resolved
 	}
 
 	// SpawnTeammate stores only normalized values, so every turn uses the same
 	// permission profile that was approved at the parent boundary.
 	agentType := state.AgentType
 	permission := state.Permission
-	childTools := m.deps.ToolBuilder(state.Env, agentType, permission)
+	childTools, err := m.deps.Restrictions.Filter(ctx, m.deps.ToolBuilder(state.Env, agentType, permission))
+	if err != nil {
+		return "", fmt.Errorf("teammate tools: %w", err)
+	}
 
 	cwd := ""
 	if cfg, ok := state.Env.(interface{ Pwd() string }); ok {

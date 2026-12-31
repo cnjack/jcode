@@ -115,6 +115,7 @@ type Engine struct {
 	handler         *handler.WebHandler
 	eventHandler    handler.AgentEventHandler // runner handler (may wrap handler in a NotifyingHandler)
 	breakdownFn     func() usage.ContextBreakdown
+	profiles        *AgentProfiles
 	toolSearchStats func() ToolSearchCounts
 
 	// per-task agent rebuild closures (bound to THIS task's env/model/prompt), so
@@ -157,6 +158,7 @@ type EngineConfig struct {
 	Handler              *handler.WebHandler
 	EventHandler         handler.AgentEventHandler
 	BreakdownFn          func() usage.ContextBreakdown
+	Profiles             *AgentProfiles
 	ToolSearchStats      func() ToolSearchCounts
 	CreateAgent          func(providerName, modelName string) (*adk.ChatModelAgent, error)
 	RebuildForMode       func(planMode bool) (*adk.ChatModelAgent, error)
@@ -206,6 +208,7 @@ func newEngine(c *EngineConfig) *Engine {
 		handler:              c.Handler,
 		eventHandler:         c.EventHandler,
 		breakdownFn:          c.BreakdownFn,
+		profiles:             c.Profiles,
 		toolSearchStats:      c.ToolSearchStats,
 		createAgent:          c.CreateAgent,
 		rebuildForMode:       c.RebuildForMode,

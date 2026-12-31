@@ -10,6 +10,7 @@
  * so there is NO separate header here.
  */
 
+import { ModelProfilePanel } from './ModelProfilePanel'
 import { AskUserCard, Thread } from 'jcode-ui'
 import { GoalBanner, ChatInput } from 'jcode-ui/product'
 import { WorktreePanel } from './WorktreePanel'
@@ -111,8 +112,16 @@ export function ChatView({ readOnly }: ChatViewProps) {
   const composer = useProductComposerHost()
   const attachmentDraft = useMemo(() => ({}), [taskId, composer.delivery?.scope])
   const [worktreeFor, setWorktreeFor] = useState('')
+  const [profile, setProfile] = useState<{ task: string; select: (p: string, m: string) => Promise<void> }>()
+  const modelPanel = profile && profile.task === taskId && !readOnly && !observing
+    ? <ModelProfilePanel key={taskId} session={taskId} select={profile.select} close={() => setProfile(undefined)} />
+    : null
   const host = useMemo(() => ({
     ...composer,
+    modelProfile: taskId && !readOnly ? {
+      label: t('modelProfile.title'),
+      open: (select: (p: string, m: string) => Promise<void>) => setProfile({ task: taskId, select }),
+    } : undefined,
     worktreePicker: taskId && workspaceKind !== 'scratch' && !readOnly
       ? { label: t('worktree.title'), open: () => setWorktreeFor(taskId) }
       : undefined,
@@ -216,7 +225,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
             (model picker, slash palette) above the welcome hero text. */}
         <div className="welcome-composer z-[2] w-full max-w-4xl px-5">
           <RemoteConnectionNotice />
-          {worktrees}
+          {worktrees}{modelPanel}
           <ChatInput host={host} attachmentDraft={attachmentDraft} elevated pickerPlacement="bottom" onSent={() => { /* timeline auto-follows */ }} />
         </div>
         {/* Bottom half balances the center */}
@@ -245,7 +254,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
       <div className="chat-content-layer chat-col relative z-[2]">
         <RemoteConnectionNotice />
         <TaskWaits key={`waits-${taskId}`} session={taskId} />
-        {worktrees}
+        {worktrees}{modelPanel}
         <TaskActivity key={taskId} session={taskId} />
         {/* Goal pill floats behind the composer; composer sits on top (higher z-index). */}
         <GoalBanner host={host} />

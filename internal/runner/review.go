@@ -6,6 +6,7 @@ import (
 
 	"github.com/cnjack/jcode/internal/agent"
 	"github.com/cnjack/jcode/internal/config"
+	"github.com/cnjack/jcode/internal/mode"
 	"github.com/cnjack/jcode/internal/review"
 )
 
@@ -13,6 +14,18 @@ import (
 // may deny within one turn before control is handed back to the user. It stops a
 // model⇄reviewer ping-pong from silently burning the iteration budget.
 const maxConsecutiveReviewDenials = 3
+
+type agentReviewerKey struct{}
+
+// AgentApproval binds the reviewer to the same model, tool restrictions and
+// project overlay as this particular agent. Candidate rebuilds must not mutate
+// the reviewer of an active turn before the new agent is installed.
+func (s *ApprovalState) AgentApproval(cfg *config.Config, platform string) agent.ApprovalFunc {
+	get := sync.OnceValue(func() review.Reviewer { return review.BuildFromConfig(cfg, platform) })
+	return func(ctx context.Context, name, args string) (bool, error) {
+		return s.RequestApproval(context.WithValue(ctx, agentReviewerKey{}, get), name, args)
+	}
+}
 
 // SetReviewer installs the optional LLM approval reviewer. A nil reviewer (the
 // default) disables auto-review entirely, so behavior is unchanged.
@@ -76,9 +89,13 @@ func (b *reviewBreaker) reset() {
 func (s *ApprovalState) tryReview(ctx context.Context, toolName, toolArgs string, isExternal bool) (approved bool, handled bool, err error) {
 	s.mu.Lock()
 	r := s.reviewer
+	auto := s.sessionMode == mode.Auto
 	tfn := s.transcriptFn
 	cwd := s.workpath
 	s.mu.Unlock()
+	if get, ok := ctx.Value(agentReviewerKey{}).(func() review.Reviewer); ok && auto {
+		r = get()
+	}
 	if r == nil {
 		return false, false, nil
 	}

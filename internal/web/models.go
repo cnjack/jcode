@@ -666,7 +666,11 @@ func (s *Server) handleSetSmallModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.syncAccountSettingsBestEffort(r)
-
+	if err := s.rebuildToolAgents(); err != nil {
+		config.Logger().Printf("[models] small model saved but agent refresh failed: %v", err)
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "small_model": ref, "warning_code": "agent_refresh_failed"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "small_model": ref})
 }
 

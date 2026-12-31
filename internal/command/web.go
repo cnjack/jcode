@@ -44,6 +44,7 @@ import (
 	"github.com/cnjack/jcode/internal/session"
 	"github.com/cnjack/jcode/internal/skills"
 	"github.com/cnjack/jcode/internal/telemetry"
+	"github.com/cnjack/jcode/internal/toolpolicy"
 	"github.com/cnjack/jcode/internal/tools"
 	"github.com/cnjack/jcode/internal/usage"
 	util "github.com/cnjack/jcode/internal/util"
@@ -575,7 +576,9 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 		// on the remote host — the memory store and session index are keyed to
 		// the local machine, so a remote path would just create a junk scope
 		// and never match any sessions.
-		if exec == nil && !scratch && !excludeInteractive {
+		localMemory := exec == nil && !scratch && !excludeInteractive
+		background := internalmodel.BackgroundModels(taskCfg, localMemory)
+		if localMemory {
 			mempipeline.MaybeStartBackground(taskCfg, taskPwd)
 		}
 
@@ -779,6 +782,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 		reductionRoot := filepath.Join(config.ConfigDir(), "reduction", taskUUID)
 		_ = os.MkdirAll(reductionRoot, 0o755)
 
+		profiles := &web.AgentProfiles{}
 		makeAgent := func(
 			cm model.ToolCallingChatModel,
 			ctxLimit int,
@@ -792,6 +796,8 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 			if loadErr != nil {
 				return nil, fmt.Errorf("reload agent config: %w", loadErr)
 			}
+			bg := background
+			bg.Title = agentCfg.SmallModel
 			if exec == nil && !scratch {
 				config.ApplyProjectOverlay(agentCfg, taskPwd)
 			} else {
@@ -847,7 +853,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 				toolList = buildAllTools(cm, agentCfg, false, headless)
 			}
 			prompt = withCustomAgentPrompt(prompt, roleName, selectedRole)
-			approvalFn := tappr.RequestApproval
+			approvalFn := tappr.AgentApproval(agentCfg, platform)
 			if headless {
 				headlessApproval := runner.NewApprovalStateWithMode(taskPwd, mode.FullAccess)
 				headlessApproval.SetHandler(tnotify)
@@ -861,39 +867,12 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 				config.Logger().Printf("[provider-search] web task %s MCP catalog filtered: %v", trec.UUID(), mcpErr)
 			}
 
-			allowMCP := !planMode
-			if !config.ToolSearchEnabled(agentCfg) {
-				// Preserve the eager/static path. Plan mode has never exposed MCP
-				// tools, while normal mode appends the captured MCP generation.
-				if allowMCP {
-					toolList = append(toolList, currentMCPTools...)
-				}
-				return agent.NewAgent(ctx, cm, toolList, prompt, approvalFn, middlewares, handlers)
+			capture := profiles
+			if headless || excludeInteractive {
+				capture = nil
 			}
-
-			toolMode := agent.ToolModeNormal
-			if planMode {
-				toolMode = agent.ToolModePlan
-			}
-			toolPlan, err := buildCommandToolPlan(
-				ctx,
-				toolList,
-				currentMCPTools,
-				agent.ToolTransportWeb,
-				toolMode,
-			)
-			if err != nil {
-				return nil, fmt.Errorf("build web tool plan: %w", err)
-			}
-			return agent.NewAgentWithToolPlan(
-				ctx,
-				cm,
-				toolPlan,
-				prompt,
-				approvalFn,
-				middlewares,
-				handlers,
-			)
+			return buildWebAgent(ctx, cm, agentCfg, registry, ctxLimit, bg, taskPwd, capture, planMode,
+				toolList, currentMCPTools, prompt, approvalFn, middlewares, handlers)
 		}
 
 		// Per-task chat-model cache so a model/mode switch rebuilds only this task.
@@ -950,6 +929,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 			if planErr != nil {
 				return web.ToolSearchCounts{}
 			}
+			plan = plan.Restrict(toolpolicy.Disable(agentCfg.DisabledTools))
 			counts := toolSearchCounts(plan)
 			counts.PlanMode = planMode
 			counts.MCPNames = make(map[string][]string)
@@ -1139,6 +1119,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 			Handler:              twh,
 			EventHandler:         tnotify,
 			BreakdownFn:          breakdownFn,
+			Profiles:             profiles,
 			ToolSearchStats:      toolSearchStats,
 			CreateAgent:          createAgent,
 			RebuildForMode:       rebuildForMode,
@@ -1293,6 +1274,7 @@ func startWebServer(runtime webServerRuntime) error {
 		NeedsSetup:         runtime.needsSetup,
 		TokenUsage:         bootEC.TokenUsage,
 		ContextBreakdownFn: bootEC.BreakdownFn,
+		Profiles:           bootEC.Profiles,
 		ToolSearchStats:    bootEC.ToolSearchStats,
 		Automations:        runtime.automations,
 		AuthToken:          webToken,

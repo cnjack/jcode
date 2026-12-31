@@ -225,6 +225,9 @@ func mergeProjectFields(base, overlay *Config) {
 	}
 
 	// --- Disabled skills: union ---
+	if len(overlay.DisabledTools) > 0 {
+		base.DisabledTools = append(append([]string(nil), base.DisabledTools...), overlay.DisabledTools...)
+	}
 	if len(overlay.DisabledSkills) > 0 {
 		seen := make(map[string]bool, len(base.DisabledSkills))
 		for _, s := range base.DisabledSkills {

@@ -529,6 +529,10 @@ type Config struct {
 	// DisabledProviders lists provider IDs to exclude from registry
 	DisabledProviders []string `json:"disabled_providers,omitempty"`
 
+	// DisabledTools removes exact runtime tool names from every agent.
+	// Project settings can add exclusions, never cancel user exclusions.
+	DisabledTools []string `json:"disabled_tools,omitempty"`
+
 	// DisabledSkills lists skill names to exclude from the agent (slash commands,
 	// system-prompt descriptions, and the load_skill tool).
 	DisabledSkills []string `json:"disabled_skills,omitempty"`
