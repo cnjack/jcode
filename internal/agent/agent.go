@@ -18,11 +18,18 @@ const defaultMaxIterations = 1000
 
 type agentOptions struct {
 	maxIterations int
+	restrictions  toolpolicy.Restrictions
 }
 
 // AgentOption configures one ChatModelAgent without changing the defaults used by
 // existing transports.
 type AgentOption func(*agentOptions)
+
+// WithDisabledTools applies to static and dynamically disclosed catalogs.
+func WithDisabledTools(names []string) AgentOption {
+	p := toolpolicy.Disable(names)
+	return func(o *agentOptions) { o.restrictions = p }
+}
 
 // WithMaxIterations bounds the model/tool loop for the constructed agent.
 // Non-positive values retain the default for backward compatibility.
@@ -77,10 +84,15 @@ func NewAgent(
 	handlers []adk.ChatModelAgentMiddleware,
 	options ...AgentOption,
 ) (*adk.ChatModelAgent, error) {
+	resolved := resolveAgentOptions(options...)
+	tools, err := resolved.restrictions.Filter(ctx, tools)
+	if err != nil {
+		return nil, err
+	}
 	return newAgent(
 		ctx, chatmodel, tools, nil, toolDisclosureGroups{},
 		instruction, approvalFunc, middlewares, handlers,
-		options...,
+		resolved,
 	)
 }
 
@@ -94,9 +106,19 @@ func newAgent(
 	approvalFunc ApprovalFunc,
 	middlewares []adk.ChatModelAgentMiddleware,
 	handlers []adk.ChatModelAgentMiddleware,
-	options ...AgentOption,
+	resolvedOptions agentOptions,
 ) (*adk.ChatModelAgent, error) {
-	resolvedOptions := resolveAgentOptions(options...)
+	restrictions := resolvedOptions.restrictions
+	approve := approvalFunc
+	approvalFunc = func(ctx context.Context, name, args string) (bool, error) {
+		if restrictions.Disabled(name) {
+			return false, fmt.Errorf("tool %q disabled by user or project settings", name)
+		}
+		if approve == nil {
+			return true, nil
+		}
+		return approve(ctx, name, args)
+	}
 	// Handler order is outermost → innermost: tracing middlewares first, then the
 	// tool-search middleware, then the caller's state-rewriting handlers, and
 	// finally the hook + approval + safe-tool-error stack. Tool search must inspect

@@ -311,7 +311,10 @@ func (s *subagentTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 			defer func() { notify(input.Name, roleName, true, result, runErr) }()
 		}
 		runCtx = internalmodel.WithProviderSubagent(runCtx)
-		childTools := s.buildTools(childEnv, profile)
+		childTools, policyErr := s.deps.ModelFactory.Restrictions().Filter(runCtx, s.buildTools(childEnv, profile))
+		if policyErr != nil {
+			return "", fmt.Errorf("subagent tools: %w", policyErr)
+		}
 		prompt := subagentSystemPrompt(profile, childEnv.Pwd(), childEnv.platform)
 		if roleInstructions != "" {
 			prompt += "\n\n## Custom role: " + roleName + "\n" + roleInstructions

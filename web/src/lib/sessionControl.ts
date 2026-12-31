@@ -166,7 +166,7 @@ export class SessionControls {
       if (['control', 'sources', 'artifacts/viewed'].includes(task[2]) || route === '/api/sessions/activate') return
       id = decodeURIComponent(task[1])
     } else {
-      if (!/^\/api\/(chat|approval|approval\/mode|ask|goal|stop|mode|agent|model|model-state\/effort|history\/truncate|exec|git\/checkout|remote\/bind|pty(?:\/[^/]+)?)$/.test(route)) return
+      if (!/^\/api\/(chat|approval|approval\/mode|ask|goal|stop|mode|agent|model|tool-restriction|model-state\/effort|history\/truncate|exec|git\/checkout|remote\/bind|pty(?:\/[^/]+)?)$/.test(route)) return
       const data = typeof body === 'string' ? JSON.parse(body) : {}
       id = data.task_id || data.session_id || new URLSearchParams(query).get('task_id')
       if (!id && route === '/api/remote/bind') return

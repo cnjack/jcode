@@ -86,7 +86,10 @@ func NewFlowSpawn(deps FlowSpawnDeps) flow.SpawnFunc {
 			}
 			defer release()
 		}
-		agentTools := flowTools(childEnv, profile)
+		agentTools, err := deps.ModelFactory.Restrictions().Filter(ctx, flowTools(childEnv, profile))
+		if err != nil {
+			return flow.AgentResult{}, fmt.Errorf("flow tools: %w", err)
+		}
 		instruction := flowAgentSystemPrompt(profile, childEnv.Pwd(), childEnv.Exec.Platform())
 		if spec.Isolation == "worktree" {
 			instruction += "\nThis isolated step only has file tools. Use relative paths inside its checkout. Report changes for review. Do not push or request shell access."

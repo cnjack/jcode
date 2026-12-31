@@ -55,6 +55,11 @@ func (e *Engine) reviewWithTools(ctx context.Context, req Request, cm einomodel.
 		env.NewGlobTool(),
 	}
 
+	roTools, err := e.factory.Restrictions().Filter(ctx, roTools)
+	if err != nil || len(roTools) == 0 {
+		meta.failReason = "investigation tools unavailable"
+		return Result{Outcome: Escalate, Failed: true}, meta
+	}
 	instruction := e.system + "\n" + investigationGuidance
 	ag, err := adk.NewChatModelAgent(ctx, &adk.ChatModelAgentConfig{
 		Name:          "approval-reviewer",

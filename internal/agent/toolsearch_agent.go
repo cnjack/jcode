@@ -35,7 +35,8 @@ func NewAgentWithToolPlan(
 	handlers []adk.ChatModelAgentMiddleware,
 	options ...AgentOption,
 ) (*adk.ChatModelAgent, error) {
-	direct, deferred, disclosureGroups, err := executableToolsFromPlan(ctx, plan)
+	resolved := resolveAgentOptions(options...)
+	direct, deferred, disclosureGroups, err := executableToolsFromPlan(ctx, plan.Restrict(resolved.restrictions))
 	if err != nil {
 		return nil, err
 	}
@@ -45,7 +46,7 @@ func NewAgentWithToolPlan(
 	return newAgent(
 		ctx, chatmodel, direct, deferred, disclosureGroups,
 		instruction, approvalFunc, middlewares, handlers,
-		options...,
+		resolved,
 	)
 }
 

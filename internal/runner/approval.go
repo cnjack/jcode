@@ -574,6 +574,14 @@ func (s *ApprovalState) RequestApproval(ctx context.Context, toolName, toolArgs 
 		return false, err
 	}
 
+	// Explicit delegation to another model or permission profile can send
+	// context to a different provider. A model reviewer or hook may not
+	// approve that expansion on the user's behalf. Full access remains an
+	// explicit user choice, and fixed automation still rejects other models.
+	if requiresPersonalGrant(toolName, toolArgs) && s.GetSessionMode() != mode.FullAccess {
+		return s.requestUserApprovalWithWorker(ctx, toolName, toolArgs, false, "", "")
+	}
+
 	// A PreToolUse hook that returned permissionDecision=allow pre-authorizes this
 	// specific call, so the user is not prompted. This is scoped to the single
 	// invocation whose ctx carries the flag.
@@ -600,6 +608,29 @@ func (s *ApprovalState) RequestApproval(ctx context.Context, toolName, toolArgs 
 	default:
 		return s.gatedApproval(ctx, toolName, toolArgs, false, "", "")
 	}
+}
+
+func requiresPersonalGrant(name, args string) bool {
+	if name != "subagent" && name != "team_spawn" {
+		return false
+	}
+	var in struct {
+		Model string `json:"model"`
+		Mode  string `json:"mode"`
+		Agent string `json:"agent_type"`
+	}
+	if json.Unmarshal([]byte(args), &in) != nil {
+		return true
+	}
+	if strings.TrimSpace(in.Model) != "" {
+		return true
+	}
+	if name == "subagent" {
+		return in.Agent != "" && in.Agent != internaltools.AgentTypeExplore
+	}
+	permission, err := team.NormalizePermission(in.Mode)
+	profile, profileErr := team.NormalizeAgentType(in.Agent)
+	return err != nil || profileErr != nil || (profile != team.AgentTypeExplore && permission != team.PermissionPlan && permission != team.PermissionNormal)
 }
 
 func validateBillableIntentTool(intent toolpolicy.BillableIntent, toolName string) error {

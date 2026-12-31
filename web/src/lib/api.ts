@@ -337,6 +337,12 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ agent, task_id: taskId }),
     }),
+  modelProfile: (task: string) =>
+    request<import('./modelProfile').ModelProfile>('/api/model-profile?task_id=' + encodeURIComponent(task), { cache: 'no-store' }),
+  restrictTool: (task: string, revision: number, tool: string, disable: boolean) =>
+    request<{ status: string }>('/api/tool-restriction', {
+      method: 'POST', body: JSON.stringify({ task_id: task, revision, tool, disable }),
+    }),
   switchModel: (provider: string, model: string, taskId?: string) =>
     request<{ status: string }>('/api/model', {
       method: 'POST',

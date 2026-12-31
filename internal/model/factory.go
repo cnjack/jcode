@@ -3,11 +3,13 @@ package model
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cnjack/jcode/internal/config"
+	"github.com/cnjack/jcode/internal/toolpolicy"
 )
 
 // ExternalModel is a resolved non-local provider model. The factory owns the
@@ -25,13 +27,14 @@ type ExternalModelResolver func(context.Context, string, string) (*ExternalModel
 
 // ModelFactory creates and caches ChatModel instances by "provider/model" identifier.
 type ModelFactory struct {
-	mu       sync.RWMutex
-	cfg      *config.Config
-	cache    map[string]einomodel.ToolCallingChatModel
-	fallback einomodel.ToolCallingChatModel
-	registry *ModelRegistry
-	external ExternalModelResolver
-	bound    bool
+	mu           sync.RWMutex
+	cfg          *config.Config
+	cache        map[string]einomodel.ToolCallingChatModel
+	fallback     einomodel.ToolCallingChatModel
+	registry     *ModelRegistry
+	external     ExternalModelResolver
+	bound        bool
+	restrictions toolpolicy.Restrictions
 }
 
 func (f *ModelFactory) SetExternalModelResolver(resolver ExternalModelResolver) {
@@ -42,11 +45,16 @@ func (f *ModelFactory) SetExternalModelResolver(resolver ExternalModelResolver) 
 
 // NewModelFactory creates a model factory with the given config, fallback model, and registry.
 func NewModelFactory(cfg *config.Config, fallback einomodel.ToolCallingChatModel) *ModelFactory {
+	var denied []string
+	if cfg != nil {
+		denied = cfg.DisabledTools
+	}
 	return &ModelFactory{
-		cfg:      cfg,
-		cache:    make(map[string]einomodel.ToolCallingChatModel),
-		fallback: fallback,
-		registry: NewModelRegistryWithConfig(cfg),
+		restrictions: toolpolicy.Disable(denied),
+		cfg:          cfg,
+		cache:        make(map[string]einomodel.ToolCallingChatModel),
+		fallback:     fallback,
+		registry:     NewModelRegistryWithConfig(cfg),
 	}
 }
 
@@ -57,6 +65,15 @@ func NewBoundModelFactory(cfg *config.Config, cm einomodel.ToolCallingChatModel)
 	f := NewModelFactory(cfg, cm)
 	f.bound = true
 	return f
+}
+
+// Restrictions shares the immutable tool policy captured by this agent build
+// with its delegated agents. A nil factory is allowed for standalone tools.
+func (f *ModelFactory) Restrictions() toolpolicy.Restrictions {
+	if f == nil {
+		return toolpolicy.Restrictions{}
+	}
+	return f.restrictions
 }
 
 // Registry returns the underlying ModelRegistry for metadata lookups.
@@ -119,17 +136,20 @@ func (f *ModelFactory) GetModel(ctx context.Context, providerModel string) (eino
 		return f.fallback, nil
 	}
 
+	provider, modelName, err := ParseProviderModel(providerModel)
+	if err != nil {
+		return nil, err
+	}
+
+	if f.cfg != nil && slices.Contains(f.cfg.DisabledProviders, provider) {
+		return nil, fmt.Errorf("model provider %q is disabled", provider)
+	}
 	f.mu.RLock()
 	if m, ok := f.cache[providerModel]; ok {
 		f.mu.RUnlock()
 		return m, nil
 	}
 	f.mu.RUnlock()
-
-	provider, modelName, err := ParseProviderModel(providerModel)
-	if err != nil {
-		return nil, err
-	}
 
 	f.mu.RLock()
 	externalResolver := f.external

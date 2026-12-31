@@ -423,7 +423,7 @@ func (s *interactiveState) createAgentWithModeCatalog(
 		}
 		return agent.NewAgent(
 			s.ctx, s.chatModel, staticTools, systemPrompt,
-			s.approvalState.RequestApproval, middlewares, handlers,
+			s.approvalState.AgentApproval(s.cfg, util.GetSystemInfo()), middlewares, handlers, agent.WithDisabledTools(s.cfg.DisabledTools),
 		)
 	}
 
@@ -439,7 +439,7 @@ func (s *interactiveState) createAgentWithModeCatalog(
 	}
 	return agent.NewAgentWithToolPlan(
 		s.ctx, s.chatModel, toolPlan, systemPrompt,
-		s.approvalState.RequestApproval, middlewares, handlers,
+		s.approvalState.AgentApproval(s.cfg, util.GetSystemInfo()), middlewares, handlers, agent.WithDisabledTools(s.cfg.DisabledTools),
 	)
 }
 
@@ -1649,7 +1649,8 @@ func RunInteractive(prompt, resumeUUID, agentName string, unsafe bool) error {
 		EnvFactory: func(cwd string) any {
 			return tools.NewEnv(cwd, platform)
 		},
-		ToolBuilder: buildTeamChildTools,
+		ToolBuilder:  buildTeamChildTools,
+		Restrictions: teamModelFactory.Restrictions(),
 		// Route through the shared factory so teammates get the same model
 		// semantics as subagents/workflows — incl. the "small" alias, baseURL
 		// and effort resolution, and instance caching.

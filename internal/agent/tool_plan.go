@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/cloudwego/eino/components/tool"
+
+	"github.com/cnjack/jcode/internal/toolpolicy"
 )
 
 const (
@@ -291,4 +293,25 @@ func toolsFromDescriptors(descriptors []ToolDescriptor) []tool.BaseTool {
 		result[i] = descriptor.Tool
 	}
 	return result
+}
+
+// Restrict removes excluded schemas before tool search builds disclosure
+// groups, exact-name prompts and the executable registry. Keep the source
+// plan immutable because callers may reuse it across permission modes.
+func (p ToolPlan) Restrict(filter toolpolicy.Restrictions) ToolPlan {
+	keep := func(items []ToolDescriptor) []ToolDescriptor {
+		out := make([]ToolDescriptor, 0, len(items))
+		for _, item := range items {
+			if !filter.Disabled(item.Name) {
+				out = append(out, item)
+			}
+		}
+		return out
+	}
+	p.Direct = keep(p.Direct)
+	p.Deferred = keep(p.Deferred)
+	if filter.Disabled(ToolSearchReservedName) {
+		p.Deferred = nil
+	}
+	return p
 }
