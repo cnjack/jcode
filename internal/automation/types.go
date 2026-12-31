@@ -5,7 +5,11 @@
 // inject a Runner to actually execute a run. See internal-doc/automations-prd.md.
 package automation
 
-import "time"
+import (
+	"time"
+
+	"github.com/cnjack/jcode/internal/flow"
+)
 
 // TriggerType is how an automation fires.
 type TriggerType string
@@ -84,6 +88,7 @@ const (
 // bookkeeping lives separately in RunState (automation-state.json) so the
 // scheduler's frequent writes never collide with human edits.
 type Automation struct {
+	Wait           flow.WaitSpec `json:"wait,omitzero"`
 	ID             string        `json:"id"`
 	Name           string        `json:"name"`
 	Prompt         string        `json:"prompt"`
@@ -126,15 +131,17 @@ func (e *ModelError) Error() string { return e.Message }
 // run-completion callback — kept apart from Automation so the two write paths
 // don't clobber each other.
 type RunState struct {
-	LastTarget       *ModelTarget `json:"last_target,omitempty"`
-	LastRunAt        string       `json:"last_run_at,omitempty"`
-	LastStatus       string       `json:"last_status,omitempty"` // running|success|error|interrupted|skipped
-	LastError        string       `json:"last_error,omitempty"`
-	LastErrorCode    string       `json:"last_error_code,omitempty"`
-	LastSessionID    string       `json:"last_session_id,omitempty"`
-	NextRunAt        string       `json:"next_run_at,omitempty"`
-	LastFiredSlot    string       `json:"last_fired_slot,omitempty"` // SlotKey dedup guard (DST fall-back)
-	ConsecutiveFails int          `json:"consecutive_fails,omitempty"`
+	History          *[]Checkpoint `json:"history,omitempty"`
+	Checkpoint       *Checkpoint   `json:"checkpoint,omitempty"`
+	LastTarget       *ModelTarget  `json:"last_target,omitempty"`
+	LastRunAt        string        `json:"last_run_at,omitempty"`
+	LastStatus       string        `json:"last_status,omitempty"` // running|success|error|interrupted|skipped
+	LastError        string        `json:"last_error,omitempty"`
+	LastErrorCode    string        `json:"last_error_code,omitempty"`
+	LastSessionID    string        `json:"last_session_id,omitempty"`
+	NextRunAt        string        `json:"next_run_at,omitempty"`
+	LastFiredSlot    string        `json:"last_fired_slot,omitempty"` // SlotKey dedup guard (DST fall-back)
+	ConsecutiveFails int           `json:"consecutive_fails,omitempty"`
 }
 
 // AutoDisableThreshold is the number of consecutive failures (missing project,

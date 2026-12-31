@@ -9,6 +9,7 @@ import (
 
 	"github.com/cnjack/jcode/internal/automation"
 	"github.com/cnjack/jcode/internal/config"
+	"github.com/cnjack/jcode/internal/flow"
 	"github.com/cnjack/jcode/internal/handler"
 	"github.com/cnjack/jcode/internal/model"
 	"github.com/cnjack/jcode/internal/session"
@@ -31,10 +32,16 @@ func (r automationRunner) CanStart(a *automation.Automation) bool {
 }
 
 func (r automationRunner) StartRun(ctx context.Context, a *automation.Automation, kind string) (string, error) {
-	if r.s.automations != nil {
+	if r.s.automations != nil && !automation.HasExecution(ctx) {
 		current := r.s.automations.Get(a.ID)
 		if current == nil {
 			return "", fmt.Errorf("automation %q no longer exists", a.ID)
+		}
+		if current.Wait.Kind != "" {
+			return "", errors.New("automation now requires an entry wait; start a new run")
+		}
+		if wf, ok := r.EntryWorkflow(current); ok && wf.Meta.Wait.Kind != "" {
+			return "", errors.New("workflow now requires an entry wait; start a new run")
 		}
 		a = current
 	}
@@ -116,7 +123,7 @@ func (s *Server) runAutomation(ctx context.Context, a *automation.Automation, ki
 		return "", fmt.Errorf("prepare automation engine: %w", err)
 	}
 	eng := newEngine(ec)
-	ag, target, err := s.prepareAutomation(a, eng)
+	ag, target, err := s.prepareAutomation(ctx, a, eng)
 	if err != nil {
 		eng.teardown()
 		return "", err
@@ -141,7 +148,7 @@ func (s *Server) runAutomation(ctx context.Context, a *automation.Automation, ki
 		return sid, fmt.Errorf("engine busy")
 	}
 	if _, err := s.submitMessageWithOptions(eng, a.Prompt, mode, "automation", sid, nil, submitMessageOptions{
-		Agent: ag, EventHandler: &doneCapture{AgentEventHandler: baseHandler, done: done},
+		Grant: flow.TurnGrant(ctx), Agent: ag, EventHandler: &doneCapture{AgentEventHandler: baseHandler, done: done},
 		Model: config.ModelRef{Provider: target.Provider, Model: target.Model},
 	}); err != nil {
 		s.deleteEngine(sid)
@@ -171,6 +178,7 @@ func (s *Server) runAutomation(ctx context.Context, a *automation.Automation, ki
 		}
 	}
 
+	runErr = verifyWorkflowResult(ctx, runErr)
 	s.finalizeAutomationMeta(sid, runErr)
 	if completed {
 		s.deleteEngine(sid)
@@ -241,7 +249,7 @@ func (s *Server) runConversationAutomation(
 			eng.running.Store(false)
 		}
 	}()
-	automationAgent, target, err := s.prepareAutomation(a, eng)
+	automationAgent, target, err := s.prepareAutomation(ctx, a, eng)
 	if err != nil {
 		return "", err
 	}
@@ -256,12 +264,12 @@ func (s *Server) runConversationAutomation(
 	capture := &doneCapture{AgentEventHandler: baseHandler, done: done}
 	sid, err := s.submitMessageWithOptions(
 		eng,
-		conversationAutomationPrompt(a, kind),
+		firedMessage(ctx, a, kind),
 		"full_access",
 		"automation",
 		a.OwnerSessionID,
 		nil,
-		submitMessageOptions{Agent: automationAgent, EventHandler: capture,
+		submitMessageOptions{Grant: flow.TurnGrant(ctx), Agent: automationAgent, EventHandler: capture,
 			Model: config.ModelRef{Provider: target.Provider, Model: target.Model}},
 	)
 	if err != nil {
@@ -271,7 +279,7 @@ func (s *Server) runConversationAutomation(
 
 	select {
 	case runErr := <-done:
-		return sid, runErr
+		return sid, verifyWorkflowResult(ctx, runErr)
 	case <-ctx.Done():
 		eng.emu.Lock()
 		cancel := eng.runCancel
@@ -281,11 +289,25 @@ func (s *Server) runConversationAutomation(
 		}
 		select {
 		case runErr := <-done:
-			return sid, runErr
+			return sid, verifyWorkflowResult(ctx, runErr)
 		case <-time.After(3 * time.Second):
 			return sid, ctx.Err()
 		}
 	}
+}
+
+func verifyWorkflowResult(ctx context.Context, err error) error {
+	if g := flow.TurnGrant(ctx); g != nil && err == nil && !g.Completed() {
+		return errors.New("the selected workflow did not finish; inspect the conversation before starting another run")
+	}
+	return err
+}
+
+func firedMessage(ctx context.Context, a *automation.Automation, kind string) string {
+	if flow.TurnGrant(ctx) != nil {
+		return a.Prompt
+	}
+	return conversationAutomationPrompt(a, kind)
 }
 
 func conversationAutomationPrompt(a *automation.Automation, kind string) string {

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"github.com/cnjack/jcode/internal/automation"
 	"github.com/cnjack/jcode/internal/cloud"
 	"github.com/cnjack/jcode/internal/config"
+	"github.com/cnjack/jcode/internal/flow"
 	"github.com/cnjack/jcode/internal/model"
 )
 
@@ -104,10 +106,27 @@ func (s *Server) automationSelection(a *automation.Automation, owner *Engine) (a
 	return t, cfg, err
 }
 
-func (s *Server) prepareAutomation(a *automation.Automation, eng *Engine) (*adk.ChatModelAgent, automation.ModelTarget, error) {
+func (s *Server) prepareAutomation(ctx context.Context, a *automation.Automation, eng *Engine) (*adk.ChatModelAgent, automation.ModelTarget, error) {
 	t, cfg, err := s.automationSelection(a, eng)
 	if err != nil {
 		return nil, t, err
+	}
+	if automation.HasExecution(ctx) {
+		access, err := s.automationAccess(ctx, a, t, cfg)
+		if err != nil || automation.VerifyExecution(ctx, access) != nil {
+			return nil, t, errWaitAccess
+		}
+		if grant := flow.TurnGrant(ctx); grant != nil {
+			name, _, _ := strings.Cut(a.Prompt, " ")
+			loader := s.flowLoaderFor(eng)
+			if loader == nil {
+				return nil, t, errWaitAccess
+			}
+			wf, ok := loader.GetBySlash(name)
+			if !ok || !grant.Matches(wf) {
+				return nil, t, errors.New("workflow version changed; reopen the conversation before running")
+			}
+		}
 	}
 	if eng.rebuildForAutomation == nil {
 		return nil, t, errors.New("automation model builder is unavailable")

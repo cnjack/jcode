@@ -21,6 +21,7 @@ import zhipuBackground from '../assets/zhipu-light-background.webp'
 import { apiBase } from '../lib/apiBase'
 import { saveFileLink, validateServiceFileLink } from '../lib/saveFileLink'
 import { ConversationLoadingView } from './ConversationLoadingView'
+import { TaskWaits } from './AutomationWait'
 import { TaskActivity } from './TaskActivity'
 import { RemoteConnectionNotice } from './RemoteConnectionNotice'
 
@@ -228,6 +229,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
       {/* z-[2] keeps the composer’s upward-opening menus above the thread layer. */}
       <div className="chat-content-layer chat-col relative z-[2]">
         <RemoteConnectionNotice />
+        <TaskWaits key={`waits-${taskId}`} session={taskId} />
         <TaskActivity key={taskId} session={taskId} />
         {/* Goal pill floats behind the composer; composer sits on top (higher z-index). */}
         <GoalBanner host={host} />

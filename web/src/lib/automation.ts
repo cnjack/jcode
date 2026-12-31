@@ -17,7 +17,32 @@ export interface AutomationTrigger {
   at?: string
 }
 
+export interface WaitSpec {
+  kind: '' | 'approval' | 'timer' | 'event'
+  seconds?: number
+  timeout_seconds?: number
+  receiver?: string
+  event?: string
+}
+
+export type WaitAction = 'approve' | 'signal' | 'cancel' | 'reauthorize' | 'query'
+
+export interface AutomationCheckpoint {
+  run_id: string
+  wait_id: string
+  request_id?: string
+  received?: boolean
+  phase: string
+  confirmed: string
+  started: string
+  deadline: string
+  due?: string
+  wait: WaitSpec
+  target?: AutomationTarget
+}
+
 export interface Automation {
+  wait?: WaitSpec
   id: string
   name: string
   prompt: string
@@ -45,6 +70,8 @@ export interface AutomationTarget {
 }
 
 export interface AutomationRunState {
+  checkpoint?: AutomationCheckpoint
+  history?: AutomationCheckpoint[]
   last_target?: AutomationTarget
   last_run_at?: string
   last_status?: string

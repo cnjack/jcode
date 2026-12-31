@@ -333,6 +333,7 @@ func (a *chatAdmission) releaseIfPending(eng *Engine) {
 }
 
 type submitMessageOptions struct {
+	Grant        *flow.Grant
 	Admission    *chatAdmission
 	Excerpt      []adk.Message
 	MessageID    string
@@ -597,6 +598,7 @@ func (s *Server) submitMessageWithOptions(
 		runCtx, runCancel = context.WithCancel(base)
 	}
 	var inbox *runner.TurnInbox
+	runCtx = flow.WithGrant(runCtx, opts.Grant)
 	if source == "" && opts.Agent == nil {
 		runCtx, inbox = runner.WithTurnInbox(runCtx)
 	}

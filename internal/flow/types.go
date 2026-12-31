@@ -17,10 +17,11 @@ import "context"
 // pure literal object (no computed values) so it can be parsed without running the
 // body. Name becomes the /<name> slash command.
 type Meta struct {
-	Name        string  `json:"name"`
-	Description string  `json:"description"`
-	WhenToUse   string  `json:"whenToUse"`
-	Phases      []Phase `json:"phases"`
+	Wait        WaitSpec `json:"wait,omitzero"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	WhenToUse   string   `json:"whenToUse"`
+	Phases      []Phase  `json:"phases"`
 }
 
 // Phase is one entry in meta.phases — a titled progress group.

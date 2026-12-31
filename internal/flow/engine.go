@@ -110,6 +110,17 @@ func (e *Engine) run(ctx context.Context, wf Workflow, args interface{}, runID s
 		}
 	}
 
+	grant := TurnGrant(ctx)
+	if meta.Wait.Kind != "" || grant.Matches(wf) {
+		if !grant.take(wf) {
+			return nil, fmt.Errorf("workflow %q needs its own run approval, timer or event. Start it from Automations with /%s", meta.Name, meta.Name)
+		}
+		defer func() {
+			if err == nil {
+				grant.completed.Store(true)
+			}
+		}()
+	}
 	// Run-scoped cancellable context: cancelling it aborts every in-flight agent
 	// spawn (so a timeout/cancel/normal-exit stops agents promptly instead of
 	// letting them keep burning tokens after the run has ended). Cancelled on every

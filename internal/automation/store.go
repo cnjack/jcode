@@ -155,20 +155,27 @@ func (s *Store) withLock(persistDefs, persistState bool, fn func() error) error 
 		return err
 	}
 	if err := fn(); err != nil {
+		_ = s.loadLocked()
 		return err
 	}
 	if persistDefs {
 		if err := s.persistDefsLocked(); err != nil {
+			_ = s.loadLocked()
 			return err
 		}
 	}
 	if persistState {
 		if err := s.persistStateLocked(); err != nil {
+			_ = s.loadLocked()
 			return err
 		}
 	}
 	return nil
 }
+
+// Refresh makes work parked by another process visible without holding the
+// lock across a scheduler tick or an HTTP response.
+func (s *Store) Refresh() error { return s.withLock(false, false, func() error { return nil }) }
 
 func (s *Store) listLocked() []*Automation {
 	out := make([]*Automation, 0, len(s.defs))
@@ -213,7 +220,20 @@ func (s *Store) State(id string) RunState {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if st, ok := s.state[id]; ok {
-		return *st
+		copy := *st
+		if st.History != nil {
+			h := append([]Checkpoint(nil), (*st.History)...)
+			copy.History = &h
+		}
+		if st.Checkpoint != nil {
+			c := *st.Checkpoint
+			copy.Checkpoint = &c
+		}
+		if st.LastTarget != nil {
+			target := *st.LastTarget
+			copy.LastTarget = &target
+		}
+		return copy
 	}
 	return RunState{}
 }
@@ -289,6 +309,17 @@ func (s *Store) Update(id string, mutate func(*Automation)) (*Automation, error)
 		if err := ValidateAutomation(&cp); err != nil {
 			return err
 		}
+		if st := s.state[id]; st != nil && st.Active() && st.Checkpoint != nil {
+			switch st.Checkpoint.Phase {
+			case PhaseWaiting, PhaseReady, PhaseReauthorize:
+				if st.Checkpoint.RequestID != "" {
+					return errActive
+				}
+				st.finish(StatusCancelled, "definition changed")
+			default:
+				return errActive
+			}
+		}
 		// A once pin is inseparable from its pending NextRunAt. Reset the stale
 		// schedule in the same cross-process lock as the definition update so the
 		// scheduler can never honor the old pin after a retarget. Transitions into
@@ -334,6 +365,9 @@ func (s *Store) Delete(id string) error {
 	return s.withLock(true, true, func() error {
 		if _, ok := s.defs[id]; !ok {
 			return fmt.Errorf("automation %q: %w", id, ErrNotFound)
+		}
+		if st := s.state[id]; st != nil && st.Active() && st.Checkpoint != nil {
+			return errActive
 		}
 		delete(s.defs, id)
 		delete(s.state, id)
@@ -389,7 +423,7 @@ func (s *Store) ResolveOwnerSession(sessionID string, policy SessionAutomationPo
 			if a.ContextPolicy != ContextConversation || a.OwnerSessionID != sessionID {
 				continue
 			}
-			if st := s.state[id]; st != nil && st.LastStatus == StatusRunning {
+			if st := s.state[id]; st != nil && st.Active() {
 				return fmt.Errorf("automation %q: %w", id, ErrOwnerAutomationRunning)
 			}
 		}
@@ -471,10 +505,13 @@ func (s *Store) UpdateState(id string, mutate func(*RunState)) error {
 // hints that can't see each other or another process. A crashed run left at
 // "running" is cleared by the scheduler's reconcileStale on the next election.
 func (s *Store) TryMarkRunning(id string) (bool, error) {
+	return s.tryMarkRunning(id, nil)
+}
+func (s *Store) tryMarkRunning(id string, plan *claimPlan) (bool, error) {
 	claimed := false
 	err := s.withLock(false, true, func() error {
 		st := s.state[id]
-		if st != nil && st.LastStatus == StatusRunning {
+		if st != nil && st.Active() {
 			return nil // already running; do not clobber the live run's state
 		}
 		if st == nil {
@@ -488,6 +525,9 @@ func (s *Store) TryMarkRunning(id string) (bool, error) {
 		st.LastErrorCode = ""
 		st.LastError = ""
 		st.LastRunAt = nowFunc().Format(time.RFC3339)
+		if err := plan.claim(s.defs[id], s.defs[id], st); err != nil {
+			return err
+		}
 		s.state[id] = st
 		claimed = true
 		return nil
@@ -502,6 +542,9 @@ func (s *Store) TryMarkRunning(id string) (bool, error) {
 // run as running, stamps the consumed slot, clears NextRunAt, and disarms the
 // persisted definition before any agent work starts.
 func (s *Store) TryClaimScheduledOnce(id, expectedAt string) (*Automation, bool, error) {
+	return s.tryClaimScheduledOnce(id, expectedAt, nil)
+}
+func (s *Store) tryClaimScheduledOnce(id, expectedAt string, plan *claimPlan) (*Automation, bool, error) {
 	var claimed *Automation
 	err := s.withLock(true, true, func() error {
 		a, ok := s.defs[id]
@@ -517,7 +560,7 @@ func (s *Store) TryClaimScheduledOnce(id, expectedAt string) (*Automation, bool,
 			return fmt.Errorf("automation %q has invalid once pin: %w", id, err)
 		}
 		st := s.state[id]
-		if (st != nil && st.LastStatus == StatusRunning) ||
+		if (st != nil && st.Active()) ||
 			(st != nil && st.LastFiredSlot == SlotKey(at)) {
 			return errScheduledOnceNotClaimable
 		}
@@ -536,12 +579,15 @@ func (s *Store) TryClaimScheduledOnce(id, expectedAt string) (*Automation, bool,
 		st.LastRunAt = now
 		st.LastFiredSlot = SlotKey(at)
 		st.NextRunAt = ""
-		s.state[id] = st
 
 		runDef := *a
 		persisted := *a
 		persisted.Enabled = false
 		persisted.UpdatedAt = now
+		if err := plan.claim(a, &persisted, st); err != nil {
+			return err
+		}
+		s.state[id] = st
 		s.defs[id] = &persisted
 		claimed = &runDef
 		return nil
@@ -595,11 +641,21 @@ func writeJSONAtomic(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".automation-*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err = tmp.Write(b); err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func newID() string {

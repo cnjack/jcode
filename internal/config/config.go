@@ -446,7 +446,15 @@ func MemoryPhase2TopN(c *Config) int {
 }
 
 // Config represents the application configuration
+// AutomationReceiver is a local, user-configured submission endpoint.
+// TokenEnv names a process environment variable, never a stored bearer token.
+type AutomationReceiver struct {
+	URL      string `json:"url"`
+	TokenEnv string `json:"token_env,omitempty"`
+}
+
 type Config struct {
+	AutomationReceivers map[string]AutomationReceiver `json:"automation_receivers,omitempty"`
 	// diskRevision is the SHA-256 digest of the exact file bytes loaded from
 	// disk. It is intentionally not serialized. SaveConfig compares it under the
 	// cross-process lock so an unrelated stale full-snapshot write fails closed

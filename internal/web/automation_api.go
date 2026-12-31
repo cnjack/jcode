@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/cnjack/jcode/internal/automation"
+	"github.com/cnjack/jcode/internal/flow"
 	"github.com/cnjack/jcode/internal/session"
 	managedworkspace "github.com/cnjack/jcode/internal/workspace"
 )
@@ -33,6 +34,10 @@ func (s *Server) autoStore(w http.ResponseWriter) (*automation.Store, bool) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "automations unavailable (setup mode)"})
 		return nil, false
 	}
+	if err := s.automations.Refresh(); err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "automation store unavailable"})
+		return nil, false
+	}
 	return s.automations, true
 }
 
@@ -41,7 +46,7 @@ func toItem(st *automation.Store, a *automation.Automation) automationItem {
 		Automation:    *a,
 		HumanSchedule: automation.HumanSchedule(a.Trigger),
 		Badge:         automation.Badge(a.Trigger),
-		State:         st.State(a.ID),
+		State:         st.State(a.ID).Public(),
 		WorkspaceKind: automationWorkspaceKind(a.ProjectPath),
 	}
 }
@@ -58,9 +63,13 @@ func (s *Server) handleListAutomations(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	owner := r.URL.Query().Get("owner_session_id")
 	list := st.List()
 	items := make([]automationItem, 0, len(list))
 	for _, a := range list {
+		if owner != "" && (a.ContextPolicy != automation.ContextConversation || a.OwnerSessionID != owner) {
+			continue
+		}
 		items = append(items, toItem(st, a))
 	}
 	writeJSON(w, http.StatusOK, items)
@@ -161,6 +170,7 @@ func (s *Server) handleUpdateAutomation(w http.ResponseWriter, r *http.Request) 
 	// "omitted" from "zero value", so editing an automation that carries a
 	// provider/model override — or is paused — never silently clears it.
 	var req struct {
+		Wait           *flow.WaitSpec      `json:"wait"`
 		Name           *string             `json:"name"`
 		Prompt         *string             `json:"prompt"`
 		Trigger        *automation.Trigger `json:"trigger"`
@@ -224,6 +234,9 @@ func (s *Server) handleUpdateAutomation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	updated, err := st.Update(r.PathValue("id"), func(a *automation.Automation) {
+		if req.Wait != nil {
+			a.Wait = *req.Wait
+		}
 		if req.Name != nil {
 			a.Name = *req.Name
 		}
@@ -277,7 +290,11 @@ func (s *Server) handleDeleteAutomation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := st.Delete(r.PathValue("id")); err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		status := http.StatusConflict
+		if errors.Is(err, automation.ErrNotFound) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
@@ -297,7 +314,7 @@ func (s *Server) handleRunAutomation(w http.ResponseWriter, r *http.Request) {
 	// or a scheduled run is currently executing (shared run-state), so a
 	// double-click or a run-now racing a scheduled fire can't spawn parallel
 	// sessions mutating the same project.
-	if st.State(a.ID).LastStatus == automation.StatusRunning || !s.runAutomationAsync(a) {
+	if st.State(a.ID).Active() || !s.runAutomationAsync(a) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "a run is already in progress for this automation"})
 		return
 	}

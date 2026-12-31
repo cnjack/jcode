@@ -119,7 +119,7 @@ func (s *Scheduler) reconcileStale() {
 	now := nowFunc()
 	for _, a := range s.store.List() {
 		st := s.store.State(a.ID)
-		if st.LastStatus != StatusRunning {
+		if st.LastStatus != StatusRunning || st.Checkpoint != nil {
 			continue
 		}
 		// Scheduled runs — schedule AND once, both auto-fired — are reset
@@ -142,14 +142,24 @@ func (s *Scheduler) reconcileStale() {
 }
 
 func (s *Scheduler) tick(ctx context.Context) {
+	if err := s.store.Refresh(); err != nil {
+		config.Logger().Printf("[automation] refresh failed: %v", err)
+		return
+	}
 	now := nowFunc()
 	for _, a := range s.store.List() {
 		// Manual triggers never auto-fire; schedule and once do.
+		st := s.store.State(a.ID)
+		if st.Active() && st.Checkpoint != nil {
+			if st.Checkpoint.NeedsAdvance(now) {
+				Resume(ctx, s.store, s.runner, a.ID)
+			}
+			continue
+		}
 		auto := a.Trigger.Type == TriggerSchedule || a.Trigger.Type == TriggerOnce
 		if !a.Enabled || !auto {
 			continue
 		}
-		st := s.store.State(a.ID)
 
 		next, err := time.Parse(time.RFC3339, st.NextRunAt)
 		if st.NextRunAt == "" || err != nil {
@@ -225,18 +235,6 @@ func (s *Scheduler) fire(ctx context.Context, a *Automation, slot string, now ti
 	s.inflight[a.ID] = true
 	s.mu.Unlock()
 
-	// A once trigger's slot is only consumed AFTER the run is claimed (inside
-	// ExecuteRun). Writing it here would let a racing manual "Run Now" claim
-	// swallow the one-shot's only fire: the scheduled claim is refused but the
-	// slot and NextRunAt are already gone. Recurring triggers advance eagerly —
-	// their next occurrence exists regardless of who runs this one.
-	if a.Trigger.Type != TriggerOnce {
-		_ = s.store.UpdateState(a.ID, func(rs *RunState) {
-			rs.LastFiredSlot = slot
-			rs.NextRunAt = nextRunString(now, a.Trigger)
-		})
-	}
-
 	go func() {
 		defer func() {
 			s.mu.Lock()
@@ -245,7 +243,7 @@ func (s *Scheduler) fire(ctx context.Context, a *Automation, slot string, now ti
 		}()
 		runCtx, cancel := context.WithTimeout(ctx, ScheduledRunCeiling)
 		defer cancel()
-		_, _ = ExecuteRun(runCtx, s.store, s.runner, a, KindScheduled)
+		_, _ = executeRun(runCtx, s.store, s.runner, a, KindScheduled, slot, now)
 	}()
 }
 
@@ -253,6 +251,9 @@ func (s *Scheduler) skipAndMaybeDisable(a *Automation, reason string) {
 	// State mutation and the conditional auto-disable happen in one lock scope so
 	// a concurrent successful run can't reset ConsecutiveFails between them.
 	_, _ = s.store.UpdateStateAndMaybeDisable(a.ID, func(rs *RunState) {
+		if rs.Active() {
+			return
+		}
 		rs.LastStatus = StatusSkipped
 		rs.LastErrorCode = ""
 		rs.LastError = reason
@@ -269,12 +270,21 @@ func (s *Scheduler) skipAndMaybeDisable(a *Automation, reason string) {
 // manual ▶ path so state bookkeeping is identical. For scheduled runs, repeated
 // errors increment ConsecutiveFails and auto-disable past the threshold.
 func ExecuteRun(ctx context.Context, store *Store, runner Runner, a *Automation, kind string) (string, error) {
+	return executeRun(ctx, store, runner, a, kind, "", time.Time{})
+}
+
+func executeRun(ctx context.Context, store *Store, runner Runner, a *Automation, kind, slot string, now time.Time) (string, error) {
 	// A scheduled once is claimed and consumed against the CURRENT persisted pin
 	// in one cross-process transaction. This rejects a copied definition when a
 	// user retargets it between tick and this goroutine, and returns the latest
 	// definition snapshot for the actual run. Manual once runs remain previews.
+	plan := planRun(ctx, runner, a, kind)
+	if slot != "" && a.Trigger.Type == TriggerSchedule {
+		// Consume a recurring slot in the same state write as its wait or run.
+		plan.slot, plan.next = slot, nextRunString(now, a.Trigger)
+	}
 	if kind == KindScheduled && a.Trigger.Type == TriggerOnce {
-		current, claimed, err := store.TryClaimScheduledOnce(a.ID, a.Trigger.At)
+		current, claimed, err := store.tryClaimScheduledOnce(a.ID, a.Trigger.At, &plan)
 		if err != nil {
 			return "", fmt.Errorf("claim scheduled once %q: %w", a.ID, err)
 		}
@@ -286,7 +296,7 @@ func ExecuteRun(ctx context.Context, store *Store, runner Runner, a *Automation,
 		// Atomically claim every other run. If a run for this automation is
 		// already in progress (a scheduled fire racing a manual "Run Now", or
 		// another process), refuse rather than overlap it.
-		claimed, err := store.TryMarkRunning(a.ID)
+		claimed, err := store.tryMarkRunning(a.ID, &plan)
 		if err != nil {
 			return "", fmt.Errorf("claim automation run %q: %w", a.ID, err)
 		}
@@ -295,7 +305,26 @@ func ExecuteRun(ctx context.Context, store *Store, runner Runner, a *Automation,
 		}
 	}
 
+	if plan.reason != "" {
+		return "", errors.New(plan.reason)
+	}
+	if plan.checkpoint != nil {
+		return "", nil
+	}
+	return runClaimed(ctx, store, runner, a, kind)
+}
+
+func runClaimed(ctx context.Context, store *Store, runner Runner, a *Automation, kind string) (string, error) {
 	sessionID, err := safeStartRun(ctx, runner, a, kind)
+	if (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) && HasExecution(ctx) {
+		if saveErr := store.UpdateState(a.ID, func(st *RunState) {
+			st.LastSessionID = sessionID
+			st.finish(StatusInterrupted, "execution interrupted")
+		}); saveErr != nil {
+			return sessionID, errors.Join(err, saveErr)
+		}
+		return sessionID, err
+	}
 	var targetErr *ModelError
 	var errorCode string
 	if errors.As(err, &targetErr) {
@@ -306,17 +335,20 @@ func ExecuteRun(ctx context.Context, store *Store, runner Runner, a *Automation,
 		// Scheduled failure: increment ConsecutiveFails and auto-disable past the
 		// threshold atomically (single lock scope) so a concurrent success can't
 		// race the disable.
-		_, _ = store.UpdateStateAndMaybeDisable(a.ID, func(rs *RunState) {
+		_, saveErr := store.UpdateStateAndMaybeDisable(a.ID, func(rs *RunState) {
+			if rs.Checkpoint != nil {
+				rs.Checkpoint.Phase = StatusError
+			}
 			rs.LastSessionID = sessionID
 			rs.LastStatus = StatusError
 			rs.LastErrorCode = errorCode
 			rs.LastError = truncate(err.Error(), 300)
 			rs.ConsecutiveFails++
 		})
-		return sessionID, err
+		return sessionID, errors.Join(err, saveErr)
 	}
 
-	_ = store.UpdateState(a.ID, func(rs *RunState) {
+	saveErr := store.UpdateState(a.ID, func(rs *RunState) {
 		rs.LastSessionID = sessionID
 		rs.LastErrorCode = errorCode
 		if err != nil {
@@ -329,7 +361,16 @@ func ExecuteRun(ctx context.Context, store *Store, runner Runner, a *Automation,
 			rs.LastError = ""
 			rs.ConsecutiveFails = 0
 		}
+		if cp := rs.Checkpoint; cp != nil {
+			cp.Phase = rs.LastStatus
+			if err == nil {
+				cp.Confirmed = "completed"
+			}
+		}
 	})
+	if saveErr != nil {
+		return sessionID, errors.Join(err, saveErr)
+	}
 	return sessionID, err
 }
 

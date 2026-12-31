@@ -559,6 +559,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("PUT /api/automations/{id}", s.handleUpdateAutomation)
 	mux.HandleFunc("DELETE /api/automations/{id}", s.handleDeleteAutomation)
 	mux.HandleFunc("POST /api/automations/{id}/run", s.handleRunAutomation)
+	mux.HandleFunc("POST /api/automations/{id}/wait", s.handleAutomationWait)
 	mux.HandleFunc("GET /api/automation-templates", s.handleAutomationTemplates)
 	mux.HandleFunc("GET /api/browser/status", s.handleBrowserStatus)
 	mux.HandleFunc("POST /api/browser/config", s.handleBrowserConfig)

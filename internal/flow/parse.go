@@ -65,6 +65,12 @@ func ParseMeta(src string) (Meta, error) {
 	if m.Name == "" {
 		return Meta{}, fmt.Errorf("workflow meta is missing a name")
 	}
+	if err := m.Wait.Validate(); err != nil {
+		return Meta{}, fmt.Errorf("workflow wait: %w", err)
+	}
+	if m.Wait.Receiver != "" {
+		return Meta{}, fmt.Errorf("select a receiver in automation settings")
+	}
 	return m, nil
 }
 

@@ -39,6 +39,9 @@ func ValidateAutomation(a *Automation) error {
 	if len(a.Prompt) > maxPromptLen {
 		return fmt.Errorf("prompt too long (max %d)", maxPromptLen)
 	}
+	if err := a.Wait.Validate(); err != nil {
+		return fmt.Errorf("automation wait: %w", err)
+	}
 	if a.Mode != "" && !validModes[a.Mode] {
 		return fmt.Errorf("invalid mode %q (want approval|plan|full_access)", a.Mode)
 	}
