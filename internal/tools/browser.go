@@ -74,6 +74,7 @@ func (t *browserTool) InvokableRun(ctx context.Context, argsJSON string, _ ...to
 		}
 		out, err := dispatchBrowser(operationCtx, t.env, sess, t.info.Name, argsJSON)
 		if errors.Is(err, browser.ErrControlInterrupted) {
+			stopOnTakeover(operationCtx, err)
 			// Report naturally; the model should stop rather than retry.
 			return "Browser control was interrupted (the extension or user took over). Stopping browser work.", nil
 		}

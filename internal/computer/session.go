@@ -930,3 +930,16 @@ func diffLines(prev, cur string) (string, bool) {
 	}
 	return strings.TrimRight(b.String(), "\n"), true
 }
+
+// ApprovalTarget also expires after a fresh observation, helper restart or
+// another task's UI mutation. Native requireBoundWindow verifies the process
+// and focused AX window again immediately before performing each action.
+func (s *Session) ApprovalTarget() string {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+	s.mgr.uiMu.Lock()
+	defer s.mgr.uiMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return fmt.Sprintf("%d/%d/%d", s.gen, backendGeneration(s.backend), s.mgr.uiEpoch)
+}

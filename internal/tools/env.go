@@ -1133,3 +1133,24 @@ func base64Encode(data []byte) string {
 	_ = encoder.Close()
 	return buf.String()
 }
+
+func (e *Env) BrowserApprovalTarget(ctx context.Context) (string, error) {
+	e.browserMu.Lock()
+	sess := e.browserSession
+	e.browserMu.Unlock()
+	if sess == nil {
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return sess.ApprovalTarget(ctx)
+}
+func (e *Env) ComputerApprovalTarget() string {
+	e.computerMu.Lock()
+	sess := e.computerSession
+	e.computerMu.Unlock()
+	if sess == nil {
+		return ""
+	}
+	return sess.ApprovalTarget()
+}

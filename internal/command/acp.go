@@ -1103,7 +1103,7 @@ func (a *acpAgent) Prompt(ctx context.Context, params acp.PromptRequest) (acp.Pr
 	if sess.rec != nil {
 		hookSessionID = sess.rec.UUID()
 	}
-	promptCtx = hooks.WithDispatcher(promptCtx, hooks.NewSessionDispatcher(config.ConfigDir(), sess.env.Pwd(), hookSessionID, config.Logger().Printf))
+	promptCtx = hooks.WithDispatcher(runner.WithExecutionEnv(promptCtx, sess.env), hooks.NewSessionDispatcher(config.ConfigDir(), sess.env.Pwd(), hookSessionID, config.Logger().Printf))
 	// Reset per-turn approval-reviewer state (denial circuit breaker) at the
 	// start of each user turn.
 	sess.approvalState.OnTurnStart()

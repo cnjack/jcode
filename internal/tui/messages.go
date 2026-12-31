@@ -167,6 +167,7 @@ const (
 
 // ToolApprovalRequestMsg is sent when a tool needs user approval
 type ToolApprovalRequestMsg struct {
+	ValidateTarget  func() error
 	Name            string
 	Args            string
 	Resp            chan ToolApprovalResponse
@@ -188,6 +189,7 @@ type ToolApprovalOption struct {
 
 // ToolApprovalResponse is the user's response to a tool approval request
 type ToolApprovalResponse struct {
+	Expired          bool
 	Approved         bool
 	Mode             ApprovalMode // Mode after this response (stay MANUAL or switch to AUTO)
 	ResolvedOptionID string

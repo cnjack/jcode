@@ -66,6 +66,7 @@ func (t *computerTool) InvokableRun(ctx context.Context, argsJSON string, _ ...t
 		return "", err
 	}
 	out, err := dispatchComputer(ctx, t.env, sess, t.info.Name, argsJSON)
+	stopOnTakeover(ctx, err)
 	return normalizeComputerResult(out, err)
 }
 
@@ -98,6 +99,7 @@ func (t *computerScreenshotTool) InvokableRun(
 		return nil, err
 	}
 	text, png, err := captureComputerScreenshot(ctx, t.env, sess, argsJSON)
+	stopOnTakeover(ctx, err)
 	text, err = normalizeComputerResult(text, err)
 	if err != nil {
 		return nil, err

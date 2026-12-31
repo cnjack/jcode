@@ -12,6 +12,7 @@ import (
 
 	"github.com/cnjack/jcode/internal/config"
 	internalmodel "github.com/cnjack/jcode/internal/model"
+	"github.com/cnjack/jcode/internal/session"
 	"github.com/cnjack/jcode/internal/usage"
 )
 
@@ -108,10 +109,7 @@ func (s *ThresholdCompactionStrategy) Compact(ctx context.Context, messages []*s
 		return messages, err
 	}
 
-	summaryMessage := &schema.Message{
-		Role:    schema.System,
-		Content: "[Conversation Summary]\n" + summaryMsg.Content,
-	}
+	summaryMessage := session.SummaryFrom(toSummarise, summaryMsg.Content)
 
 	// Rebuild: system message(s) + summary + recent messages.
 	result := make([]*schema.Message, 0, len(systemMsgs)+1+len(recentMsgs))

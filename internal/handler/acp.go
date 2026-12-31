@@ -1021,6 +1021,11 @@ func (h *ACPHandler) RequestApproval(ctx context.Context, req ApprovalRequest) (
 				h.markPermissionRejected(matchedID)
 				return ApprovalResponse{}, resolveErr
 			}
+			if response.Approved && req.ValidateTarget != nil && req.ValidateTarget() != nil {
+				h.consumePendingApproval(matchedID)
+				h.markPermissionRejected(matchedID)
+				return ApprovalResponse{}, ErrApprovalChanged
+			}
 			if response.Approved && response.Mode == ModeAuto {
 				// Keep the request pending when Full access cannot be durably
 				// committed. Re-prompting lets the user retry after fixing storage,

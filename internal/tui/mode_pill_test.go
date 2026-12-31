@@ -126,3 +126,37 @@ func TestSelectorCycleViaPill(t *testing.T) {
 		}
 	}
 }
+
+func TestPromotionChecksOriginalTargetBeforeSaving(t *testing.T) {
+	m := newToolTestModel()
+	m.applySelectorMode(mode.Approval)
+	saves := 0
+	m.OnApprovalModeChange = func(bool) error { saves++; return nil }
+	show := func(err error) chan ToolApprovalResponse {
+		ch := make(chan ToolApprovalResponse, 1)
+		m.showApproval(ToolApprovalRequestMsg{Name: "edit", Resp: ch, AllowApproveAll: true, ValidateTarget: func() error { return err }})
+		return ch
+	}
+	stale := show(errors.New("target changed"))
+	cmd := m.requestPromotion()
+	if cmd == nil || m.requestPromotion() != nil {
+		t.Fatal("missing or repeated verification")
+	}
+	m.Update(cmd())
+	if saves != 0 || m.selectorMode() != mode.Approval || len(stale) != 1 || !(<-stale).Expired {
+		t.Fatal("stale grant changed mode")
+	}
+	dismissed := show(nil)
+	late := m.requestPromotion()
+	m.resolveApproval(m.approvalResponse(false, ModeManual))
+	next := show(nil)
+	valid := m.requestPromotion()
+	m.Update(late())
+	if saves != 0 || len(dismissed) != 1 || len(next) != 0 {
+		t.Fatal("late reply authorized the next request")
+	}
+	m.Update(valid())
+	if saves != 1 || m.selectorMode() != mode.FullAccess || len(next) != 1 || !(<-next).Approved {
+		t.Fatal("current grant did not commit")
+	}
+}

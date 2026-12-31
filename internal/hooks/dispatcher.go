@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 )
 
 // Dispatcher fires the hooks configured for an event and folds their outcomes
@@ -210,3 +211,12 @@ type nopDispatcher struct{}
 
 func (nopDispatcher) Fire(context.Context, Event, Payload) Decision { return Decision{} }
 func (nopDispatcher) Configured(Event) bool                         { return false }
+
+// Completion returns a detached snapshot of the same trusted layers and
+// directory used for the turn's Stop hooks.
+func Completion(d Dispatcher) (string, []CheckSpec) {
+	if d, ok := d.(*dispatcher); ok {
+		return d.cwd, slices.Clone(d.cfg.Checks)
+	}
+	return "", nil
+}

@@ -119,7 +119,19 @@ type HookGroup struct {
 	Hooks   []HookSpec `json:"hooks"`
 }
 
+// CheckSpec is an opt-in completion check. Source is assigned by the layer
+// loader and cannot be set by a project file. Commands never come from the UI.
+type CheckSpec struct {
+	Name      string `json:"name"`
+	Directory string `json:"directory,omitempty"`
+	Command   string `json:"command"`
+	Required  bool   `json:"required,omitempty"`
+	Timeout   int    `json:"timeout,omitempty"`
+	Source    string `json:"-"`
+}
+
 // Config is one parsed hooks.json file: event name → matcher groups.
 type Config struct {
-	Hooks map[string][]HookGroup `json:"hooks"`
+	Checks []CheckSpec            `json:"checks,omitempty"`
+	Hooks  map[string][]HookGroup `json:"hooks"`
 }

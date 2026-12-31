@@ -12,6 +12,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/cnjack/jcode/internal/checks"
 	"github.com/cnjack/jcode/internal/config"
 	internalmodel "github.com/cnjack/jcode/internal/model"
 	"github.com/cnjack/jcode/internal/tools"
@@ -26,7 +29,8 @@ type WebEvent struct {
 
 // WebTextData carries a streaming text chunk.
 type WebTextData struct {
-	Text string `json:"text"`
+	Source string `json:"source,omitempty"`
+	Text   string `json:"text"`
 }
 
 type WebModelRetryData struct {
@@ -552,8 +556,8 @@ type WebAskUserRequestData struct {
 type WebHandler struct {
 	eventCh chan WebEvent
 
-	mu                    sync.Mutex
-	approvalCounter       int
+	mu sync.Mutex
+
 	pendingApproval       map[string]*webPendingApproval
 	pendingToolCalls      []webPendingToolCall
 	activeToolCalls       []webActiveToolCall
@@ -571,6 +575,7 @@ type WebHandler struct {
 // is fire-once, so without retaining the data a reload/reconnect while an
 // approval is pending would leave the agent blocked with no card to act on.
 type webPendingApproval struct {
+	validate func() error
 	ch       chan ApprovalResponse
 	data     WebApprovalRequestData
 	resolved bool
@@ -643,6 +648,10 @@ func (h *WebHandler) Emit(event string, data any) {
 }
 
 // --- Output events ---
+
+func (h *WebHandler) OnCheckSummary(text string) {
+	h.emit("agent_text", WebTextData{Text: text, Source: "checks"})
+}
 
 func (h *WebHandler) OnAgentText(text string) {
 	h.emit("agent_text", WebTextData{Text: text})
@@ -1109,6 +1118,16 @@ func (h *WebHandler) OnAgentDone(err error) {
 		})
 		return
 	}
+	// An exact sentinel indicates a saved report. Wrapped errors (missing
+	// workspace, failed persistence) must still be surfaced without a panel.
+	if err == checks.ErrBlocked {
+		h.emit("agent_done", WebDoneData{Error: err.Error(), Code: "checks_blocked", ErrorKind: "checks"})
+		return
+	}
+	if errors.Is(err, tools.ErrTakeover) {
+		h.emit("agent_done", WebDoneData{Error: tools.ErrTakeover.Error(), Code: "control_interrupted", ErrorKind: "control"})
+		return
+	}
 	if errors.Is(err, usage.ErrLimit) {
 		h.emit("agent_done", WebDoneData{Error: usage.LimitHelp, Code: "session_budget", ErrorKind: "budget"})
 		return
@@ -1130,8 +1149,7 @@ func (h *WebHandler) RequestApproval(ctx context.Context, req ApprovalRequest) (
 	// a buggy caller sets the legacy AllowApproveAll boolean.
 	allowApproveAll := req.ApprovalClass == ""
 	h.mu.Lock()
-	h.approvalCounter++
-	id := fmt.Sprintf("approval_%d", h.approvalCounter)
+	id := "approval_" + uuid.NewString()
 	respCh := make(chan ApprovalResponse, 1)
 	toolArgs := req.ToolArgs
 	var options []ApprovalOption
@@ -1158,7 +1176,7 @@ func (h *WebHandler) RequestApproval(ctx context.Context, req ApprovalRequest) (
 		Options:         options,
 		BillableSummary: req.BillableSummary,
 	}
-	h.pendingApproval[id] = &webPendingApproval{ch: respCh, data: data}
+	h.pendingApproval[id] = &webPendingApproval{ch: respCh, data: data, validate: req.ValidateTarget}
 	if index := pendingWebToolCallIndex(
 		h.pendingToolCalls, req.ToolCallID, req.ToolName, req.ToolArgs,
 	); index >= 0 {
@@ -1177,6 +1195,9 @@ func (h *WebHandler) RequestApproval(ctx context.Context, req ApprovalRequest) (
 	select {
 	case resp := <-respCh:
 		h.markPendingToolApproval(req.ToolCallID, req.ToolName, req.ToolArgs, id, resp.Approved)
+		if resp.Expired {
+			return ApprovalResponse{}, ErrApprovalChanged
+		}
 		if resp.Approved {
 			h.releasePendingToolCall(req.ToolCallID, req.ToolName, req.ToolArgs)
 		}
@@ -1212,6 +1233,22 @@ func (h *WebHandler) ResolveApproval(id string, approved, approveAll bool) error
 		return fmt.Errorf("approval %q only supports a one-time grant", id)
 	}
 
+	if approved && p.validate != nil {
+		// A remote file check or CDP read must never hold the handler lock.
+		h.mu.Unlock()
+		err := p.validate()
+		h.mu.Lock()
+		if p.resolved || h.pendingApproval[id] != p {
+			h.mu.Unlock()
+			return ErrApprovalChanged
+		}
+		if err != nil {
+			p.resolved = true
+			h.mu.Unlock()
+			p.ch <- ApprovalResponse{Expired: true}
+			return ErrApprovalChanged
+		}
+	}
 	mode := ModeManual
 	if approved && approveAll {
 		if h.modePromotionCallback != nil {
@@ -1374,3 +1411,5 @@ func (h *WebHandler) PendingAskUserRequests() []WebAskUserRequestData {
 	}
 	return out
 }
+
+var ErrApprovalChanged = errors.New("approval expired: target changed or could not be verified; inspect the current state and request fresh approval")

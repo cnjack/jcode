@@ -258,7 +258,7 @@ func ReconstructState(entries []Entry) *SessionState {
 			userTurns = userTurns[len(userTurns)-remaining:]
 			state.Checkpoint = nil
 			msgs = append([]adk.Message{
-				&schema.Message{Role: schema.System, Content: e.Summary},
+				SummaryFrom(msgs[:tailStart], e.Summary),
 			}, msgs[tailStart:]...)
 
 		case EntryPlanUpdate:

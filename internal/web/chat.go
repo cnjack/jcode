@@ -715,7 +715,7 @@ func (s *Server) submitMessageWithOptions(
 
 		// Inject the hook dispatcher so PreToolUse/PostToolUse/Stop hooks run on the
 		// Web surface too (parity with the TUI); reloaded per turn for hot-apply.
-		hookCtx := hooks.WithDispatcher(runCtx, hooks.NewSessionDispatcher(config.ConfigDir(), eng.env.Pwd(), recorder.UUID(), config.Logger().Printf))
+		hookCtx := hooks.WithDispatcher(runner.WithExecutionEnv(runCtx, eng.env), hooks.NewSessionDispatcher(config.ConfigDir(), eng.env.Pwd(), recorder.UUID(), config.Logger().Printf))
 		result := runner.Run(hookCtx, agent, history, eventHandler, recorder, eng.todoStore, eng.env.GoalStore, s.tracer, eng.tokenUsage)
 		if len(result.Messages) > 0 || result.Checkpoint != nil {
 			eng.emu.Lock()

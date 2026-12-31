@@ -204,6 +204,10 @@ type TokenUsage struct {
 
 // ApprovalRequest describes a tool that needs user permission.
 type ApprovalRequest struct {
+	// ValidateTarget is process-local. Validate before committing a durable
+	// mode change, then validate again in the runner on return.
+	ValidateTarget func() error `json:"-"`
+
 	ToolName        string
 	ToolArgs        string
 	ToolCallID      string // unique ID of this tool invocation (from the LLM)
@@ -336,7 +340,12 @@ const (
 
 // ApprovalResponse is what the UI returns for an approval request.
 type ApprovalResponse struct {
+	Expired          bool
 	Approved         bool
 	Mode             ApprovalMode
 	ResolvedOptionID string
 }
+
+// CheckSummaryHandler distinguishes an observed local result from model text.
+// Clients with a result panel can show the latest observation in one place.
+type CheckSummaryHandler interface{ OnCheckSummary(text string) }

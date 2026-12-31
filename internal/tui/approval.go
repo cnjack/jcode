@@ -1,11 +1,15 @@
 package tui
 
+import tea "charm.land/bubbletea/v2"
+
 // showApproval activates the approval dialog for a single request.
 // The run stopwatch pauses while the dialog is up (time waiting on the user
 // is not agent time).
 func (m *Model) showApproval(msg ToolApprovalRequestMsg) {
 	m.beginRunPause()
 	m.approvalPending = true
+	m.approvalValidate = msg.ValidateTarget
+	m.approvalVerifying = false
 	m.approvalToolName = msg.Name
 	m.approvalToolArgs = msg.Args
 	m.approvalRespChan = msg.Resp
@@ -47,6 +51,8 @@ func (m *Model) showApprovalPromotionFailure() {
 // "Approve All" (ModeAuto), all queued requests are auto-approved at once.
 func (m *Model) resolveApproval(resp ToolApprovalResponse) {
 	m.approvalPending = false
+	m.approvalValidate = nil
+	m.approvalVerifying = false
 	if m.approvalRespChan != nil {
 		m.approvalRespChan <- resp
 	}
@@ -85,4 +91,41 @@ func (m *Model) resolveApproval(resp ToolApprovalResponse) {
 		m.textarea.Focus()
 		m.refreshViewport()
 	}
+}
+
+// File and browser checks may involve a remote read. Keep the dialog
+// responsive and bind the result to its original one-shot channel.
+type promotionChecked struct {
+	resp chan ToolApprovalResponse
+	err  error
+}
+
+func (m *Model) requestPromotion() tea.Cmd {
+	if !m.approvalPending || !m.approvalAllowApproveAll || m.approvalVerifying {
+		return nil
+	}
+	validate, resp := m.approvalValidate, m.approvalRespChan
+	m.approvalVerifying = true
+	if validate == nil {
+		m.finishPromotion(promotionChecked{resp: resp})
+		return nil
+	}
+	return func() tea.Msg { return promotionChecked{resp: resp, err: validate()} }
+}
+
+func (m *Model) finishPromotion(result promotionChecked) {
+	if !m.approvalPending || !m.approvalVerifying || m.approvalRespChan != result.resp {
+		return
+	}
+	m.approvalVerifying = false
+	if result.err != nil {
+		m.lines = append(m.lines, textLine("   "+toolErrorStyle.Render("Approval expired. Inspect the target before trying again.")))
+		m.resolveApproval(ToolApprovalResponse{Expired: true, Mode: ModeManual})
+		return
+	}
+	if err := m.promoteToFullAccess(); err != nil {
+		m.showApprovalPromotionFailure()
+		return
+	}
+	m.resolveApproval(m.approvalResponse(true, ModeAuto))
 }

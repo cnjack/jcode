@@ -215,3 +215,11 @@ func (h *NotifyingHandler) RequestApproval(ctx context.Context, req ApprovalRequ
 
 	return resp, err
 }
+
+func (h *NotifyingHandler) OnCheckSummary(text string) {
+	if w, ok := h.inner.(CheckSummaryHandler); ok {
+		w.OnCheckSummary(text)
+		return
+	}
+	h.OnAgentText(text)
+}

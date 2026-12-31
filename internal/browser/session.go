@@ -2,6 +2,7 @@ package browser
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -491,4 +492,24 @@ func shortID(id string) string {
 		return id
 	}
 	return id[:8]
+}
+
+// ApprovalTarget identifies the current tab, document and observation.
+// The caller compares the digest only, without publishing the page URL.
+func (s *Session) ApprovalTarget(ctx context.Context) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tab := s.tabs[s.active]
+	if tab == nil {
+		return "", nil
+	}
+	url := tab.url
+	if tab.dialog == nil {
+		_, current := s.titleURL(ctx, tab)
+		if current == "" {
+			return "", fmt.Errorf("browser target unavailable")
+		}
+		url = current
+	}
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q/%d/%q/%p", s.active, s.gen, url, tab.dialog)))), nil
 }
