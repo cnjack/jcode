@@ -447,11 +447,19 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	} else if err := store.Delete(id); err != nil {
 		config.Logger().Printf("[cloud] failed to remove deleted session %s from sync store: %v", id, err)
 	}
+	if s.wsBroker != nil {
+		s.wsBroker.forget(id)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (s *Server) handleTruncateHistory(w http.ResponseWriter, r *http.Request) {
 	eng := s.activeEngine()
+	endWrite := s.engineWrite(w, r, eng)
+	if endWrite == nil {
+		return
+	}
+	defer endWrite()
 	if eng == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "no active task"})
 		return

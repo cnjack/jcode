@@ -370,6 +370,11 @@ func (s *Server) handleSwitchModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	eng := s.resolveEngine(req.TaskID)
+	endWrite := s.engineWrite(w, r, eng)
+	if endWrite == nil {
+		return
+	}
+	defer endWrite()
 	if eng == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "task not found"})
 		return
@@ -469,6 +474,11 @@ func (s *Server) handleSwitchMode(w http.ResponseWriter, r *http.Request) {
 	sm := mode.Parse(req.Mode)
 
 	eng := s.resolveEngine(req.TaskID)
+	endWrite := s.engineWrite(w, r, eng)
+	if endWrite == nil {
+		return
+	}
+	defer endWrite()
 	if eng == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "task not found"})
 		return
@@ -1018,6 +1028,17 @@ func (s *Server) handleSetModelEffort(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	sid := r.Header.Get(sessionHeader)
+	eng := s.resolveEngine(sid)
+	if sid != "" && eng == nil {
+		writeJSON(w, 404, map[string]string{"error": "task not found"})
+		return
+	}
+	endWrite := s.engineWrite(w, r, eng)
+	if endWrite == nil {
+		return
+	}
+	defer endWrite()
 	state, err := config.LoadModelState()
 	if err != nil {
 		state = &config.ModelState{}

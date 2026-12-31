@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/cnjack/jcode/internal/procutil"
 
 	utils "github.com/cnjack/jcode/internal/util"
 )
@@ -126,13 +129,31 @@ func (s *Server) handleExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	eng := s.resolveEngine(r.Header.Get(sessionHeader))
+	if eng == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "task not found"})
+		return
+	}
+	end := s.engineWrite(w, r, eng)
+	if end == nil {
+		return
+	}
+	defer end()
 	ctx, cancel := context.WithTimeout(s.rootCtx(), 30*time.Second)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, "sh", "-c", req.Command)
-	cmd.Dir = s.activePwd()
+	cmd.Dir = eng.pwd
+	procutil.SetupProcessGroup(cmd)
+	cmd.WaitDelay = 500 * time.Millisecond
 
 	output, err := cmd.CombinedOutput()
+	// ErrWaitDelay means the shell exited successfully but a descendant
+	// retained stdout. The shell result is known, the child's is not.
+	if errors.Is(err, exec.ErrWaitDelay) {
+		output = append(output, []byte("\n[Shell exited. Background output detached.]")...)
+		err = nil
+	}
 	exitCode := 0
 	if err != nil {
 		if exitErr, ok := err.(*exec.ExitError); ok {

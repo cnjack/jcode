@@ -2773,7 +2773,7 @@ export const cancelConversationLoad = createAsyncThunk(
  * GET and must not outlive a foreground navigation that started after it. */
 export const loadSession = createAsyncThunk(
   'session/loadOne',
-  async (input: string | { uuid: string; background?: boolean }, { dispatch, getState }) => {
+  async (input: string | { uuid: string; background?: boolean; recoverGap?: boolean }, { dispatch, getState }) => {
     const uuid = typeof input === 'string' ? input : input.uuid
     const background = typeof input === 'object' && !!input.background
     const startState = getState() as RootState
@@ -2792,6 +2792,10 @@ export const loadSession = createAsyncThunk(
         state.conversationLoad.requestId !== navigationRequestId ||
         state.conversationLoad.phase !== 'idle'
       ) return
+      // The REST response has no stream cursor. Never overwrite a live
+      // timeline that advanced during the read with an older snapshot.
+      if (typeof input === 'object' && input.recoverGap &&
+          (startState.chat.timeline !== state.chat.timeline || state.chat.isRunning)) return
       const running = !!state.session.tasks.find((task) => task.uuid === uuid)?.running
       dispatch(chatActions.clearChat())
       dispatch(chatActions.setTimeline(replayTimeline(entries, running)))

@@ -99,6 +99,11 @@ func (s *Server) handleGitCheckout(w http.ResponseWriter, r *http.Request) {
 	// Resolve the target engine once so the running guard and every git command
 	// operate on the same task even if another tab changes the server foreground.
 	eng := s.resolveEngine(req.TaskID)
+	endWrite := s.engineWrite(w, r, eng)
+	if endWrite == nil {
+		return
+	}
+	defer endWrite()
 	if eng == nil {
 		status := http.StatusServiceUnavailable
 		if req.TaskID != "" {

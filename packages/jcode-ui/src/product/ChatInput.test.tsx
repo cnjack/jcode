@@ -575,6 +575,29 @@ describe('compact picker anchors', () => {
 })
 
 describe('file attachments', () => {
+  it('retains local files across handoff and scopes them to their original session', async () => {
+    const runtime = createMockRuntime()
+    const draft = {}
+    const uploadDroppedFile = vi.fn()
+    const view = (sessionId: string) => render(
+      <RuntimeProvider runtime={runtime}>
+        <ChatInput host={makeHost({ sessionId, uploadDroppedFile })} attachmentDraft={draft} />
+      </RuntimeProvider>,
+    )
+    const first = view('one')
+    fireEvent.drop(first.container.querySelector('.jcode-product-composer')!, {
+      dataTransfer: { types: ['Files'], files: [new File(['draft'], 'only-here.txt')], dropEffect: 'none' },
+    })
+    await waitFor(() => expect(first.container.textContent).toContain('only-here.txt'))
+    first.unmount()
+    const back = view('one')
+    expect(back.container.textContent).toContain('only-here.txt')
+    back.unmount()
+    const other = view('two')
+    expect(other.container.textContent).not.toContain('only-here.txt')
+    expect(uploadDroppedFile).not.toHaveBeenCalled()
+  })
+
   function fileInput(container: HTMLElement): HTMLInputElement {
     const el = container.querySelector('input[type="file"]')
     if (!el) throw new Error('file input not found')

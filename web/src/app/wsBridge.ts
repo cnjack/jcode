@@ -36,6 +36,12 @@ export function createWSHandlers(
   getState: () => RootState,
   dispatch: AppDispatch,
 ): WSHandlers {
+  // A streaming assistant message is durable only at the end of the
+  // turn. Reconcile again then, even if the initial read raced live text.
+  let gapTask = ''
+  const recoverGap = (uuid: string) => {
+    void dispatch(loadSession({ uuid, background: true, recoverGap: true }))
+  }
   const applyForegroundAgentDone = (data?: AgentDoneData, taskId?: string) => {
     const effectiveTaskId = taskId || getState().session.currentSessionId
     // A remote transport failure has its own task-scoped, actionable status
@@ -143,6 +149,10 @@ export function createWSHandlers(
         dispatchWSHandler(handlers, event.type, event.data)
       })
     },
+    onReplayGap: id => {
+      gapTask = id
+      recoverGap(id)
+    },
     onConnectionChange: (connected) => {
       dispatch(sessionActions.setWsConnected(connected))
       if (connected) outbox.reconnect()
@@ -237,6 +247,10 @@ export function createWSHandlers(
       const isForeground = !taskId || taskId === activeId
       if (isForeground) {
         applyForegroundAgentDone(d, taskId || activeId)
+        if (gapTask && gapTask === activeId) {
+          gapTask = ''
+          recoverGap(activeId)
+        }
       }
       const key = taskId || activeId
       applyAgentDoneBackgroundEffects(key)

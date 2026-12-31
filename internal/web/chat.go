@@ -41,6 +41,21 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Pin the legacy foreground for the duration of the write. A focus
+	// change must not route the submission around another session's lease.
+	var pinned *Engine
+	sid := req.SessionID
+	if sid == "" {
+		pinned = s.resolveEngine("")
+		if pinned != nil {
+			sid = pinned.taskID
+		}
+	}
+	endWrite := s.sessionWrite(w, r, sid)
+	if endWrite == nil {
+		return
+	}
+	defer endWrite()
 	if req.Citation != nil && (receipt == nil || req.Source != "") {
 		historyUnavailable(w)
 		return
@@ -69,7 +84,18 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	// Resolve (or lazily create) the engine for this task. Different tasks run
 	// concurrently; the per-task running flag only blocks double-running the SAME
 	// task.
-	eng, err := s.engineForChatContext(r.Context(), req.SessionID, modeStr)
+	eng := pinned
+	var err error
+	if eng == nil {
+		eng, err = s.engineForChatContext(r.Context(), req.SessionID, modeStr)
+		if err == nil && eng.taskID != sid {
+			end := s.engineWrite(w, r, eng)
+			if end == nil {
+				return
+			}
+			defer end()
+		}
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -286,6 +312,11 @@ func (s *Server) SubmitMessage(message, source string) (accepted bool, err error
 	if eng == nil {
 		return false, nil
 	}
+	endWrite := s.controls.begin(eng.taskID, "", "")
+	if endWrite == nil {
+		return false, errControlChanged
+	}
+	defer endWrite()
 	if !s.tryStartEngine(eng) {
 		return false, nil
 	}
@@ -711,6 +742,11 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	}
 
 	eng := s.resolveEngine(taskID)
+	endWrite := s.engineWrite(w, r, eng)
+	if endWrite == nil {
+		return
+	}
+	defer endWrite()
 	if eng == nil {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "not_running"})
 		return

@@ -1471,3 +1471,10 @@ html.is-tauri-macos .titlebar-drag {
     transition: none;
   }
 }
+
+/* Keep request details readable during handoff. */
+.chat-panel[data-observing] .jcode-approval-card__actions { display: none; }
+
+/* The control line occupies the existing floating toolbar margin. */
+.workspace-main > [data-session-control] + .chat-panel { margin-top: 8px; }
+html.is-tauri:not(.is-tauri-macos) [data-session-control] { margin-top: 40px; }

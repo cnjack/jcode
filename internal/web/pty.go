@@ -2,9 +2,8 @@ package web
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
-	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -32,16 +31,17 @@ type ptyBackend interface {
 
 // ptySession represents a running terminal session.
 type ptySession struct {
+	input   sync.Mutex
 	id      string
 	ownerID string // task id that created it, so a project/remote switch only closes its own
 	backend ptyBackend
+	output  terminalOutput
 }
 
 // ptyManager manages PTY sessions.
 type ptyManager struct {
 	mu       sync.Mutex
 	sessions map[string]*ptySession
-	nextID   int
 }
 
 func newPTYManager() *ptyManager {
@@ -63,8 +63,7 @@ var upgrader = websocket.Upgrader{
 // register stores a backend under a fresh session id owned by ownerID.
 func (m *ptyManager) register(ownerID string, backend ptyBackend) string {
 	m.mu.Lock()
-	m.nextID++
-	id := fmt.Sprintf("pty_%d", m.nextID)
+	id := "pty_" + rand.Text()
 	m.sessions[id] = &ptySession{id: id, ownerID: ownerID, backend: backend}
 	m.mu.Unlock()
 	return id
@@ -92,6 +91,12 @@ func (m *ptyManager) create(workDir, ownerID string) (string, error) {
 		return "", err
 	}
 
+	ptmx, err = deadlinePTY(ptmx)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return "", err
+	}
 	backend := &localPTYBackend{cmd: cmd, ptmx: ptmx}
 	id := m.register(ownerID, backend)
 
@@ -229,66 +234,6 @@ func (m *ptyManager) closeForTask(taskID string) {
 	}
 }
 
-// serveWS handles the WebSocket connection for a PTY session.
-// Data flows: backend stdout → WebSocket → client, client → WebSocket → backend stdin.
-func (m *ptyManager) serveWS(w http.ResponseWriter, r *http.Request, id string) {
-	sess := m.get(id)
-	if sess == nil {
-		http.Error(w, "session not found", http.StatusNotFound)
-		return
-	}
-
-	conn, err := upgrader.Upgrade(w, r, nil)
-	if err != nil {
-		config.Logger().Printf("[pty] websocket upgrade error: %v", err)
-		return
-	}
-	defer func() { _ = conn.Close() }()
-
-	// backend → WebSocket (read from backend, send to client)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		buf := make([]byte, 4096)
-		for {
-			n, err := sess.backend.Read(buf)
-			if n > 0 {
-				if werr := conn.WriteMessage(websocket.BinaryMessage, buf[:n]); werr != nil {
-					return
-				}
-			}
-			if err != nil {
-				if err != io.EOF {
-					config.Logger().Printf("[pty] read error: %v", err)
-				}
-				_ = conn.WriteMessage(websocket.CloseMessage,
-					websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
-				return
-			}
-		}
-	}()
-
-	// WebSocket → backend (read from client, write to backend stdin)
-	for {
-		msgType, msg, err := conn.ReadMessage()
-		if err != nil {
-			break
-		}
-		if msgType == websocket.TextMessage {
-			// Check for resize command: {"type":"resize","cols":80,"rows":24}
-			if len(msg) > 0 && msg[0] == '{' {
-				m.handleControlMessage(sess, msg)
-				continue
-			}
-		}
-		if _, err := sess.backend.Write(msg); err != nil {
-			break
-		}
-	}
-
-	<-done
-}
-
 func (m *ptyManager) handleControlMessage(sess *ptySession, msg []byte) {
 	// Parse JSON control message: {"type":"resize","cols":80,"rows":24}
 	var ctrl struct {
@@ -314,8 +259,16 @@ type localPTYBackend struct {
 	ptmx *os.File
 }
 
-func (b *localPTYBackend) Read(p []byte) (int, error)  { return b.ptmx.Read(p) }
-func (b *localPTYBackend) Write(p []byte) (int, error) { return b.ptmx.Write(p) }
+func (b *localPTYBackend) Read(p []byte) (int, error) { return b.ptmx.Read(p) }
+
+const terminalWriteTimeout = 3 * time.Second
+
+func (b *localPTYBackend) Write(p []byte) (int, error) {
+	if err := b.ptmx.SetWriteDeadline(time.Now().Add(terminalWriteTimeout)); err != nil {
+		return 0, err
+	}
+	return b.ptmx.Write(p)
+}
 func (b *localPTYBackend) Resize(cols, rows uint16) error {
 	return pty.Setsize(b.ptmx, &pty.Winsize{Cols: cols, Rows: rows})
 }
@@ -334,10 +287,17 @@ type dockerPTYBackend struct {
 	exec   *tools.DockerExecutor // owns a container ref for the terminal's lifetime
 }
 
-func (b *dockerPTYBackend) Read(p []byte) (int, error)  { return b.att.Reader.Read(p) }
-func (b *dockerPTYBackend) Write(p []byte) (int, error) { return b.att.Conn.Write(p) }
+func (b *dockerPTYBackend) Read(p []byte) (int, error) { return b.att.Reader.Read(p) }
+func (b *dockerPTYBackend) Write(p []byte) (int, error) {
+	if err := b.att.Conn.SetWriteDeadline(time.Now().Add(terminalWriteTimeout)); err != nil {
+		return 0, err
+	}
+	return b.att.Conn.Write(p)
+}
 func (b *dockerPTYBackend) Resize(cols, rows uint16) error {
-	return b.cli.ContainerExecResize(context.Background(), b.execID, container.ResizeOptions{
+	ctx, cancel := context.WithTimeout(context.Background(), terminalWriteTimeout)
+	defer cancel()
+	return b.cli.ContainerExecResize(ctx, b.execID, container.ResizeOptions{
 		Height: uint(rows),
 		Width:  uint(cols),
 	})
@@ -362,7 +322,17 @@ func shortContainer(id string) string {
 func (s *Server) handleCreatePTY(w http.ResponseWriter, r *http.Request) {
 	pwd, owner := "", ""
 	var dockerExec *tools.DockerExecutor
-	if eng := s.activeEngine(); eng != nil {
+	eng := s.resolveEngine(r.Header.Get(sessionHeader))
+	if eng == nil && r.Header.Get(sessionHeader) != "" {
+		writeJSON(w, 404, map[string]string{"error": "no such session"})
+		return
+	}
+	end := s.engineWrite(w, r, eng)
+	if end == nil {
+		return
+	}
+	defer end()
+	if eng != nil {
 		pwd, owner = eng.pwd, eng.taskID
 		// A container-bound engine gets a terminal INSIDE the container; SSH and
 		// local engines keep a local shell (SSH-in-terminal remains a known gap).
@@ -388,20 +358,48 @@ func (s *Server) handleCreatePTY(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	// Retirement may have won the race before the backend was registered.
+	if eng != nil && eng.retired.Load() {
+		s.ptyMgr.kill(id)
+		writeJSON(w, 409, map[string]string{"error": "task retired"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"id": id})
 }
 
 func (s *Server) handleListPTY(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": s.ptyMgr.list()})
+	ids := s.ptyMgr.list()
+	if sid := r.URL.Query().Get("task_id"); sid != "" {
+		keep := ids[:0]
+		for _, id := range ids {
+			if p := s.ptyMgr.get(id); p != nil && p.ownerID == sid {
+				keep = append(keep, id)
+			}
+		}
+		ids = keep
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": ids})
 }
 
 func (s *Server) handleKillPTY(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	s.ptyMgr.kill(id)
+	if p := s.ptyMgr.get(id); p != nil {
+		end := s.sessionWrite(w, r, p.ownerID)
+		if end == nil {
+			return
+		}
+		defer end()
+		s.ptyMgr.kill(id)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (s *Server) handlePTYWebSocket(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	s.ptyMgr.serveWS(w, r, id)
+	p := s.ptyMgr.get(id)
+	if p == nil {
+		http.Error(w, "session not found", 404)
+		return
+	}
+	s.serveTerminal(w, r, p)
 }

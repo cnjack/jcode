@@ -13,12 +13,13 @@
 import { AskUserCard, Thread } from 'jcode-ui'
 import { GoalBanner, ChatInput } from 'jcode-ui/product'
 import { WorktreePanel } from './WorktreePanel'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAppSelector } from '../app/hooks'
 import { useProductComposerHost } from '../app/composerHost'
 import kimiBackground from '../assets/kimi-light-background.webp'
 import zhipuBackground from '../assets/zhipu-light-background.webp'
+import { sessionControls } from '../lib/sessionControl'
 import { apiBase } from '../lib/apiBase'
 import { saveFileLink, validateServiceFileLink } from '../lib/saveFileLink'
 import { ConversationLoadingView } from './ConversationLoadingView'
@@ -69,6 +70,8 @@ function PendingIndicator() {
 export function ChatView({ readOnly }: ChatViewProps) {
   const { t } = useTranslation()
   const taskId = useAppSelector((s) => s.session.currentSessionId)
+  useSyncExternalStore(sessionControls.subscribe, sessionControls.version)
+  const observing = !sessionControls.canWrite(taskId)
   const onDownloadFile = useCallback((href: string, fileName: string): boolean => {
     const base = apiBase || document.baseURI
     try {
@@ -106,6 +109,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
   }
   const workspaceKind = useAppSelector((s) => s.session.workspaceKind)
   const composer = useProductComposerHost()
+  const attachmentDraft = useMemo(() => ({}), [taskId, composer.delivery?.scope])
   const [worktreeFor, setWorktreeFor] = useState('')
   const host = useMemo(() => ({
     ...composer,
@@ -142,9 +146,9 @@ export function ChatView({ readOnly }: ChatViewProps) {
     ? t('workspace.noProject')
     : projectName(projectPath) || 'jcode'
 
-  if (readOnly) {
+  if (readOnly || observing) {
     return (
-      <div className="chat-panel flex min-h-0 flex-1 flex-col">
+      <div className="chat-panel flex min-h-0 flex-1 flex-col" data-observing={observing || undefined}>
         <div className="min-h-0 flex-1">
           <Thread
             overscanBottom={8}
@@ -213,7 +217,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
         <div className="welcome-composer z-[2] w-full max-w-4xl px-5">
           <RemoteConnectionNotice />
           {worktrees}
-          <ChatInput host={host} elevated pickerPlacement="bottom" onSent={() => { /* timeline auto-follows */ }} />
+          <ChatInput host={host} attachmentDraft={attachmentDraft} elevated pickerPlacement="bottom" onSent={() => { /* timeline auto-follows */ }} />
         </div>
         {/* Bottom half balances the center */}
         <div className="min-h-0 flex-1" aria-hidden="true" />
@@ -246,7 +250,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
         {/* Goal pill floats behind the composer; composer sits on top (higher z-index). */}
         <GoalBanner host={host} />
         <div className={pendingAskUser ? 'hidden' : undefined} aria-hidden={pendingAskUser ? true : undefined}>
-          <ChatInput host={host} onSent={() => { /* timeline auto-follows via useStreamFollow */ }} />
+          <ChatInput host={host} attachmentDraft={attachmentDraft} onSent={() => { /* timeline auto-follows via useStreamFollow */ }} />
         </div>
         {pendingAskUser && (
           <AskUserCard

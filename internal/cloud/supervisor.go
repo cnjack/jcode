@@ -39,7 +39,8 @@ type Supervisor struct {
 
 	// Version is the jcode version reported at device register. It lives in
 	// the command package (import cycle), so callers set it before Start.
-	Version string
+	Version           string
+	BeginSessionWrite func(string, string, string) func()
 
 	mu      sync.Mutex
 	rootCtx context.Context // web server shutdown context, captured by Start
@@ -217,9 +218,10 @@ func (s *Supervisor) BuildConnector(creds *Credentials) *Connector {
 		AppConfig:   s.cfg,
 		// The control plane is always this process's own web server on
 		// loopback, regardless of the --host bind.
-		LocalBase:  fmt.Sprintf("http://127.0.0.1:%d", s.port),
-		LocalToken: s.webToken,
-		Version:    s.Version,
+		LocalBase:         fmt.Sprintf("http://127.0.0.1:%d", s.port),
+		LocalToken:        s.webToken,
+		Version:           s.Version,
+		BeginSessionWrite: s.BeginSessionWrite,
 		// cloud.e2ee=false keeps the M5 plaintext grey path: the connector
 		// skips CEK initialization entirely.
 		CipherDisabled: !config.CloudE2EE(s.cfg),

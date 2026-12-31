@@ -949,7 +949,8 @@ func (s *Server) retireEngine(eng *Engine, policy engineRetirePolicy) bool {
 		eng.emu.Lock()
 		recorded := eng.recorder != nil && eng.recorder.HasRecording()
 		eng.emu.Unlock()
-		if recorded {
+		// A session may own a live terminal before it has sent its first message.
+		if recorded || (s.ptyMgr != nil && s.ptyMgr.owns(eng.taskID)) {
 			s.mu.Unlock()
 			s.tasksMu.Unlock()
 			return false

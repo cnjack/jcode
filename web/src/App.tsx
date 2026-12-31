@@ -75,6 +75,8 @@ import { CloudSyncToggle } from './components/CloudSyncToggle'
 import { DesktopTitlebar } from './components/DesktopTitlebar'
 import { ComputerShotPiP } from './components/ComputerShotPiP'
 import { RightPanel } from './components/RightPanel'
+import { SessionControlBar } from './components/SessionControlBar'
+import { sessionControls } from './lib/sessionControl'
 import { TerminalPanel } from './components/TerminalPanel'
 import { RemoteConnectWizard } from './components/RemoteConnectWizard'
 import { UpdateBanner } from './components/UpdateBanner'
@@ -137,6 +139,7 @@ export default function App() {
           dispatch(uiActions.setStartup(access))
           return
         }
+        sessionControls.configure(h.session_control === 1, (...args) => api.control(...args))
         const previous = store_getState()
         const resumeId = pageHasBooted ? previous.session.currentSessionId : ''
         const returnView = previous.ui.activeView
@@ -153,7 +156,7 @@ export default function App() {
         const activeSessionId = resumeId || h.session_id || ''
         dispatch(sessionActions.setCurrentSession(activeSessionId))
         dispatch(chatActions.clearChat())
-        // The server does not replay socket frames. Subscribe after access is
+        // Subscribe after access is
         // verified, before loading pending approvals and history.
         const client = new WSClient({ activeTaskId: () => undefined })
         wsRef.current = client
@@ -319,9 +322,12 @@ export default function App() {
   // Keep the subscribed socket through checking → ready. Any return to a
   // gate (including a late 401 while loading the workspace) drops it.
   useEffect(() => {
-    if (startup !== 'ready' && startup !== 'checking') disconnectWS()
+    if (startup !== 'ready' && startup !== 'checking') {
+      disconnectWS()
+      sessionControls.configure(false)
+    }
   }, [startup, disconnectWS])
-  useEffect(() => disconnectWS, [disconnectWS])
+  useEffect(() => () => { disconnectWS(); sessionControls.configure(false) }, [disconnectWS])
 
   // Global keyboard shortcuts: ⌘K (command palette), ⌘N / ⇧⌘O (new chat), Esc
   // (close overlays). ⌘N is reserved by browsers (new window) so it only fires
@@ -398,6 +404,7 @@ function Shell({ activeView }: { activeView: 'chat' | 'automations' | 'cloud-mob
   const dispatch = useAppDispatch()
   const runtime = useChatRuntime()
   const registry = useRef(createDefaultToolRegistry().register('generate_image', GeneratedImageToolRenderer)).current
+  const sessionId = useAppSelector(s => s.session.currentSessionId)
   const paletteOpen = useAppSelector((s) => s.ui.paletteOpen)
   const isRunning = useAppSelector((s) => s.chat.isRunning)
   const wsConnected = useAppSelector((s) => s.session.wsConnected)
@@ -567,6 +574,7 @@ function Shell({ activeView }: { activeView: 'chat' | 'automations' | 'cloud-mob
               breathing room; its left corners are fully rounded because the
               sidebar is outside the card. */}
           <main className="workspace-main relative flex min-h-0 min-w-0 flex-1 flex-col">
+            <SessionControlBar key={sessionId} id={sessionId} visible={activeView === 'chat'} />
             {activeView === 'chat' && <ChatView />}
             {activeView === 'automations' && (
               <AutomationsView onOpenRun={openRun} onOpenConversation={openAutomationConversation} />
@@ -587,7 +595,7 @@ function Shell({ activeView }: { activeView: 'chat' | 'automations' | 'cloud-mob
                 >
                   <div className="absolute left-1/2 top-[3px] h-1 w-8 -translate-x-1/2 rounded-full bg-[var(--color-border)]" />
                 </div>
-                <TerminalPanel onClose={() => setBottomPanel('none')} />
+                <TerminalPanel key={sessionId} task={sessionId} onClose={() => setBottomPanel('none')} />
               </div>
             )}
           </main>
