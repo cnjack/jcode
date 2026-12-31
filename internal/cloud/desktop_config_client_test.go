@@ -4,7 +4,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"testing"
+
+	"github.com/cnjack/jcode/internal/model"
 )
 
 func TestListCloudModelsEnrichesKnownDesktopCatalogModel(t *testing.T) {
@@ -45,12 +49,25 @@ func TestListCloudModelsEnrichesKnownDesktopCatalogModel(t *testing.T) {
 	if got.ContextWindow != 1_000_000 {
 		t.Fatalf("context_window=%d want 1000000", got.ContextWindow)
 	}
-	if len(got.ReasoningOptions) != 1 ||
-		got.ReasoningOptions[0].Type != "effort" ||
-		len(got.ReasoningOptions[0].Values) != 2 ||
-		got.ReasoningOptions[0].Values[0] != "high" ||
-		got.ReasoningOptions[0].Values[1] != "max" {
-		t.Fatalf("reasoning_options=%+v want effort [high max]", got.ReasoningOptions)
+	catalog := model.NewModelRegistry().GetProvider("zhipuai").Models["glm-5.2"]
+	if catalog == nil || !reflect.DeepEqual(got.ReasoningOptions, catalog.ReasoningOptions) {
+		t.Fatalf("reasoning_options=%+v, want the full catalog controls", got.ReasoningOptions)
+	}
+	if !slices.ContainsFunc(got.ReasoningOptions, func(o model.ReasoningOption) bool {
+		return o.Type == "effort" && slices.Equal(o.Values, []string{"high", "max"})
+	}) {
+		t.Fatalf("reasoning_options=%+v missing effort [high max]", got.ReasoningOptions)
+	}
+}
+
+func TestKnownCloudModelPreservesServerReasoningOptions(t *testing.T) {
+	remote := CloudModel{
+		Kind: "zhipuai", UpstreamModelID: "glm-5.2",
+		ReasoningOptions: []model.ReasoningOption{{Type: "toggle"}},
+	}
+	enrichCloudModelFromRegistry(&remote, model.NewModelRegistry())
+	if !reflect.DeepEqual(remote.ReasoningOptions, []model.ReasoningOption{{Type: "toggle"}}) {
+		t.Fatalf("explicit controls were changed: %+v", remote.ReasoningOptions)
 	}
 }
 
