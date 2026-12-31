@@ -127,7 +127,7 @@ export class Outbox {
     return row
   }
 
-  async stage(sid: string, citation: LocalMessage['citation'], scope: string, expected?: LocalMessage['citation']) {
+  async stage(sid: string, citation: LocalMessage['citation'], scope: string, expected?: LocalMessage['citation']): Promise<boolean> {
     if (!scope || !sid || scope !== this.snapshot.scope) return false
     let saved = false
     const row = await this.update(sid, q => {

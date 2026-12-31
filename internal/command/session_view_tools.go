@@ -1,6 +1,8 @@
 package command
 
 import (
+	"sync/atomic"
+
 	"github.com/cloudwego/eino/components/tool"
 
 	"github.com/cnjack/jcode/internal/config"
@@ -23,7 +25,7 @@ func sessionViewTools(env *tools.Env, cfg *config.Config) []tool.BaseTool {
 		return nil
 	}
 	env.SetSessionViewSettings(config.SessionViewSettings(cfg))
-	if !config.SessionViewEnabled(cfg) {
+	if !config.SessionViewEnabled(cfg) || env.IsRemote() {
 		return nil
 	}
 	return []tool.BaseTool{
@@ -40,20 +42,22 @@ func sessionViewTools(env *tools.Env, cfg *config.Config) []tool.BaseTool {
 // recorder in the same call (N11): the recorder's UUID and project are the only
 // identity source, and a tool argument can never influence them. The closures
 // capture the *Recorder pointer and read it live, so a SetUUID on that same
-// recorder (the resume path) is followed rather than cached. Known residual
-// (R6): internal/web/chat.go replaces the recorder OBJECT on one defensive
-// rebind path, which a closure built from the previous recorder does not see —
-// it keeps reporting that object's UUID. It cannot widen access (the
-// replacement is scoped to the same project), so this is accepted, not
-// followed. Callers must nil-check rec before calling (N6): this helper
-// tolerates nil, but the transports keep their explicit `if rec != nil` guard
-// so no recorder method is ever invoked on nil.
-func wireSessionCaller(env *tools.Env, rec *session.Recorder) {
+// recorder is followed on resume. The web engine also uses the returned
+// callback when switching recorder objects without replacing its Env.
+func wireSessionCaller(env *tools.Env, rec *session.Recorder) func(*session.Recorder) {
 	if env == nil || rec == nil {
-		return
+		return nil
 	}
-	env.SessionIDFn = rec.UUID
+	var current atomic.Pointer[session.Recorder]
+	current.Store(rec)
+	env.SessionIDFn = func() string { return current.Load().UUID() }
 	env.SessionCallerFn = func() tools.SessionCaller {
-		return tools.SessionCaller{SessionID: rec.UUID(), Project: rec.Project()}
+		r := current.Load()
+		return tools.SessionCaller{SessionID: r.UUID(), Project: r.Project()}
+	}
+	return func(r *session.Recorder) {
+		if r != nil {
+			current.Store(r)
+		}
 	}
 }

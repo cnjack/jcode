@@ -18,7 +18,7 @@ Access changes block subsequent reads. They cannot retract data already sent
 to a provider.
 
 The optional `session_view.enabled` setting defaults to true. Set it to false
-and restart to revoke the three read tools and the source API. Model calls
+and restart to revoke the three read tools and the source API. Unattended Web runs have no history tools. Model calls
 to these tools can read other conversations in the same workspace without a
 separate approval. A peer exposes user and assistant text and compaction
 summaries. Tool arguments, raw command output, files and attachments stay

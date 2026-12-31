@@ -134,7 +134,7 @@ func TestSessionViewToolsWiredInAllTransports(t *testing.T) {
 		})
 		assertTransportCallSites(t, "web.go", []string{
 			"all = append(all, sessionViewTools(tenv, agentCfg)...)",
-			"plan = append(plan, sessionViewTools(tenv, taskCfg)...)",
+			"plan = append(plan, sessionViewTools(tenv, agentCfg)...)",
 		})
 	})
 }
@@ -197,7 +197,8 @@ func TestWireSessionCallerKeepsIdentityFromOneSource(t *testing.T) {
 		t.Fatalf("session.NewRecorder: %v", err)
 	}
 	originalID := rec.UUID()
-	wireSessionCaller(env, rec)
+	rebind := wireSessionCaller(env, rec)
+	defer rec.Close()
 
 	if got, want := env.SessionIDFn(), originalID; got != want {
 		t.Fatalf("SessionIDFn() = %q, want %q", got, want)
@@ -219,5 +220,15 @@ func TestWireSessionCallerKeepsIdentityFromOneSource(t *testing.T) {
 	}
 	if got := env.SessionIDFn(); got != resumed {
 		t.Fatalf("SessionIDFn() did not follow SetUUID: %q, want %q", got, resumed)
+	}
+
+	replacement, err := session.NewRecorder(project, "next", "new")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replacement.Close()
+	rebind(replacement)
+	if env.SessionIDFn() != replacement.UUID() || env.SessionCallerFn().SessionID != replacement.UUID() {
+		t.Fatal("replacement recorder did not rebind both callers")
 	}
 }
