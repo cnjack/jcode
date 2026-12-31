@@ -185,14 +185,11 @@ func renderSessionRead(
 	case result.Total == 0:
 		fmt.Fprintf(&b, "Session %s has no recorded entries.\n", ref.ID)
 		return b.String()
-	case len(result.Entries) == 0 && request.Start <= 0:
-		// A tail-window read only comes back empty when the caller's own
-		// in-flight turn is the only thing left: the service excludes
-		// everything from the last user entry onward (§5.5 self-exclusion).
+	case len(result.Entries) == 0 && request.Start <= result.Total:
 		if ref.IsCaller {
 			b.WriteString("No earlier entries are readable in this session (the in-flight turn is excluded).\n")
 		} else {
-			fmt.Fprintf(&b, "Session %s has no recorded entries.\n", ref.ID)
+			b.WriteString("No readable messages in this window. Try a different entry range.\n")
 		}
 		return b.String()
 	case len(result.Entries) == 0:
@@ -238,7 +235,7 @@ func renderSessionRead(
 	}
 	shown := 0
 	lastShown := first
-	nextSeq := 0
+	nextSeq := result.NextSeq
 	for _, entry := range result.Entries {
 		block := renderSessionViewEntry(entry)
 		if block == "" {

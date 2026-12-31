@@ -90,6 +90,7 @@ function SourceDialog({ sid, scope, staged, initial, close }: Props & { initial?
   }, [item])
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState('')
+  const canBranch = useAppSelector(s => s.session.workspaceKind !== 'scratch' && !!s.session.projectPath)
   const timeline = useAppSelector(s => s.chat.timeline)
   const prior = useMemo(() => {
     const links = new Map<string, Citation>()
@@ -189,6 +190,8 @@ function SourceDialog({ sid, scope, staged, initial, close }: Props & { initial?
     }
   }
   function back() {
+    generation.current++
+    setBusy(false)
     setItem(undefined)
     setRange(undefined)
     setProblem('')
@@ -230,7 +233,7 @@ function SourceDialog({ sid, scope, staged, initial, close }: Props & { initial?
           </div>
           <footer className="flex shrink-0 flex-wrap items-center gap-1 border-t border-[var(--color-border)] p-3">
             {ref.session !== sid && <button className={control} disabled={busy} onClick={() => void choose('open')}><ArrowTopRightOnSquareIcon className="h-4 w-4" />{t('historySource.open')}</button>}
-            <button className={control} disabled={busy} onClick={() => void choose('branch')}>{t('historySource.branch')}</button>
+            {canBranch && <button className={control} disabled={busy} onClick={() => void choose('branch')}>{t('historySource.branch')}</button>}
             {ref.session === sid && origin && <button className={control + ' max-w-full'} disabled={busy} title={title(origin.session)} onClick={() => void choose('return')}><ArrowUturnLeftIcon className="h-4 w-4" />{t('historySource.return')}<span className="max-w-32 truncate">{title(origin.session)}</span></button>}
             <button className="ml-auto min-h-8 rounded-[var(--radius-md)] bg-[var(--color-primary)] px-3 py-1.5 text-xs font-medium text-[var(--color-on-primary)] disabled:opacity-50" disabled={busy} onClick={() => void choose('attach')}>{t(staged ? 'historySource.replace' : 'historySource.attach')}</button>
           </footer>

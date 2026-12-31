@@ -64,6 +64,7 @@ type ReadResult struct {
 	Corrupt   int
 	Torn      bool
 	Truncated bool
+	NextSeq   int // first whole entry omitted by the output budget
 	Bytes     int
 }
 
@@ -154,12 +155,14 @@ func (s *Service) Read(ctx context.Context, c Caller, r ReadRequest) (ReadResult
 		}
 		if remaining <= 0 {
 			res.Truncated = true
+			res.NextSeq = se.seq
 			break
 		}
 		view, consumed, cut, omitted := s.projectEntry(se, firstReturned, r.Start, r.EntryOffset, remaining)
 		if omitted {
 			// No budget left for this entry: stop without emitting a stub.
 			res.Truncated = true
+			res.NextSeq = se.seq
 			break
 		}
 		if cut {
@@ -220,15 +223,26 @@ func (s *Service) projectEntry(se seqEntry, selectedFirst bool, start, entryOffs
 		}
 	}
 
-	capBytes := remaining
+	if len(meta) > remaining || len(meta) == remaining && text != "" {
+		if !selectedFirst {
+			return view, 0, false, true
+		}
+		kept, _ := truncateRunesBytes(meta, remaining)
+		cutBytes += len(meta) - len(kept)
+		meta = kept
+	}
+	capBytes := remaining - len(meta)
 	if content && !selectedFirst {
 		capBytes = min(s.cfg.MaxEntryBytes, remaining)
 	}
-	if capBytes <= 0 {
+	if capBytes <= 0 && meta == "" {
 		return view, 0, cutBytes > 0, true
 	}
 	if len(text) > capBytes {
 		kept, keptRunes := truncateRunesBytes(text, capBytes)
+		if kept == "" && content && !selectedFirst {
+			return view, 0, false, true
+		}
 		cutBytes += len(text) - len(kept)
 		text = kept
 		if content {

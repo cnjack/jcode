@@ -51,7 +51,7 @@ func sessionViewToolNames() []string {
 // TestSessionViewToolsRegistration covers the helper's gate and stable order.
 func TestSessionViewToolsRegistration(t *testing.T) {
 	env := tools.NewEnv(t.TempDir(), "darwin")
-	enabled := &config.Config{}
+	enabled := &config.Config{SessionView: &config.SessionViewConfig{AllowModelAccess: true}}
 
 	got := commandToolInfos(t, sessionViewTools(env, enabled))
 	if want := sessionViewToolNames(); strings.Join(got, ",") != strings.Join(want, ",") {
@@ -64,8 +64,10 @@ func TestSessionViewToolsRegistration(t *testing.T) {
 		cfg  *config.Config
 	}{
 		{name: "explicitly disabled", env: env, cfg: &config.Config{
-			SessionView: &config.SessionViewConfig{Enabled: sessionViewTestBool(false)},
+			SessionView: &config.SessionViewConfig{Enabled: sessionViewTestBool(false), AllowModelAccess: true},
 		}},
+		{name: "default local search only", env: env, cfg: &config.Config{}},
+		{name: "enabling user search is not a model grant", env: env, cfg: &config.Config{SessionView: &config.SessionViewConfig{Enabled: sessionViewTestBool(true)}}},
 		{name: "nil config fails closed", env: env, cfg: nil},
 		{name: "nil env", env: nil, cfg: enabled},
 	}
@@ -88,9 +90,9 @@ func TestSessionViewToolsRegistration(t *testing.T) {
 // TestSessionViewToolsRegistration (the helper returns nil when disabled) this
 // proves the off-switch removes the tools from every transport.
 func TestSessionViewToolsWiredInAllTransports(t *testing.T) {
-	enabled := &config.Config{}
+	enabled := &config.Config{SessionView: &config.SessionViewConfig{AllowModelAccess: true}}
 	disabled := &config.Config{
-		SessionView: &config.SessionViewConfig{Enabled: sessionViewTestBool(false)},
+		SessionView: &config.SessionViewConfig{Enabled: sessionViewTestBool(false), AllowModelAccess: true},
 	}
 
 	t.Run("tui buildAllTools", func(t *testing.T) {
@@ -184,6 +186,7 @@ func newMinimalInteractiveState(t *testing.T, cfg *config.Config) *interactiveSt
 // the recorder live so a rebound recorder cannot report a stale UUID (R6).
 func TestWireSessionCallerKeepsIdentityFromOneSource(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 
 	env := tools.NewEnv(t.TempDir(), "darwin")
 	wireSessionCaller(env, nil) // N6: nil recorder must not panic or wire anything

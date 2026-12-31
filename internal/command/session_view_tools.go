@@ -24,8 +24,9 @@ func sessionViewTools(env *tools.Env, cfg *config.Config) []tool.BaseTool {
 	if env == nil {
 		return nil
 	}
-	env.SetSessionViewSettings(config.SessionViewSettings(cfg))
-	if !config.SessionViewEnabled(cfg) || env.IsRemote() {
+	settings := config.SessionViewSettings(cfg)
+	env.SetSessionViewSettings(settings)
+	if !settings.AllowModelAccess || env.IsRemote() {
 		return nil
 	}
 	return []tool.BaseTool{

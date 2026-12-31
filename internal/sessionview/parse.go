@@ -32,45 +32,31 @@ type rawLine struct {
 // readRawLine reads one '\n'-terminated line, tolerating lines larger than the
 // bufio buffer. An unterminated final fragment is returned with terminated
 // false; the caller drops it (torn tail write) and reports Torn.
-func readRawLine(br *bufio.Reader) (rawLine, error) {
-	var buf []byte
+func readRawLine(ctx context.Context, br *bufio.Reader, drain bool) (rawLine, error) {
+	var line rawLine
 	for {
+		if err := ctx.Err(); err != nil {
+			return rawLine{}, err
+		}
 		frag, err := br.ReadSlice('\n')
+		if !line.tooLong {
+			if len(line.data)+len(frag) > maxLineBytes {
+				line = rawLine{tooLong: true}
+				if !drain {
+					return line, nil
+				}
+			} else {
+				line.data = append(line.data, frag...)
+			}
+		}
 		switch {
 		case err == nil:
-			if len(buf)+len(frag) > maxLineBytes {
-				return rawLine{tooLong: true, terminated: true}, nil
-			}
-			buf = append(buf, frag...)
-			return rawLine{data: buf, terminated: true}, nil
+			line.terminated = true
+			return line, nil
 		case errors.Is(err, bufio.ErrBufferFull):
-			if len(buf)+len(frag) > maxLineBytes {
-				// Discard the rest of this oversized line so the next read
-				// starts at a line boundary.
-				for {
-					_, derr := br.ReadSlice('\n')
-					switch {
-					case errors.Is(derr, bufio.ErrBufferFull):
-						continue
-					case derr == nil:
-						return rawLine{tooLong: true, terminated: true}, nil
-					case errors.Is(derr, io.EOF):
-						return rawLine{tooLong: true}, nil
-					default:
-						return rawLine{}, derr
-					}
-				}
-			}
-			buf = append(buf, frag...)
-		case errors.Is(err, io.EOF):
-			if len(buf)+len(frag) == 0 {
-				return rawLine{}, io.EOF
-			}
-			if len(buf)+len(frag) > maxLineBytes {
-				return rawLine{tooLong: true}, nil
-			}
-			buf = append(buf, frag...)
-			return rawLine{data: buf}, nil
+			continue
+		case errors.Is(err, io.EOF) && (line.tooLong || len(line.data) > 0):
+			return line, nil
 		default:
 			return rawLine{}, err
 		}
@@ -104,20 +90,13 @@ type scanOptions struct {
 // unparseable lines are counted and skipped, and a trailing fragment without a
 // newline is dropped (Torn) because the writer appends complete lines.
 func (s *Service) scanFile(ctx context.Context, f *os.File, opts scanOptions, visit func(seq int, e session.Entry) bool) (parseStats, error) {
-	br := bufio.NewReaderSize(f, readBufferSize)
+	br := bufio.NewReaderSize(io.LimitReader(f, maxScanFileBytes), readBufferSize)
 	var stats parseStats
 	seq := 0
-	lines := 0
 	for {
-		lines++
-		if lines%256 == 0 && ctx.Err() != nil {
-			// Stop cleanly; the caller distinguishes budget from cancel.
-			stats.Total = seq
-			return stats, nil
-		}
-		rl, err := readRawLine(br)
+		rl, err := readRawLine(ctx, br, true)
 		if err != nil {
-			if errors.Is(err, io.EOF) {
+			if errors.Is(err, io.EOF) || ctx.Err() != nil {
 				break
 			}
 			return stats, err
@@ -125,6 +104,10 @@ func (s *Service) scanFile(ctx context.Context, f *os.File, opts scanOptions, vi
 		if rl.tooLong {
 			stats.Corrupt++
 			s.logf("[session_view] skip oversized line (corrupt=%d)", stats.Corrupt)
+			if !rl.terminated {
+				stats.Torn = true
+				break
+			}
 			continue
 		}
 		if !rl.terminated {
@@ -177,10 +160,10 @@ func (s *Service) scanFile(ctx context.Context, f *os.File, opts scanOptions, vi
 // An empty file or a file with only blank lines returns ok=false. A line that
 // is valid JSON but not a session_start is returned as-is (the caller falls
 // back to the index project). A line that does not parse returns an error.
-func readFirstEntry(f *os.File) (session.Entry, bool, error) {
-	br := bufio.NewReaderSize(f, readBufferSize)
+func readFirstEntry(ctx context.Context, f *os.File) (session.Entry, bool, error) {
+	br := bufio.NewReaderSize(io.LimitReader(f, maxScanFileBytes), readBufferSize)
 	for i := 0; i < 8; i++ {
-		rl, err := readRawLine(br)
+		rl, err := readRawLine(ctx, br, false)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
 				return session.Entry{}, false, nil

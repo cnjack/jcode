@@ -1946,9 +1946,16 @@ export const editMessage = createAsyncThunk(
       .slice(0, msgIdx)
       .filter((i) => i.kind === 'message' && i.data.role === 'user')
       .length
+    const sid = state.session.currentSessionId
+    if (!sid || !payload.text.trim()) return
+    const stillCurrent = () => (getState() as RootState).session.currentSessionId === sid
     try {
-      const res = await api.truncateHistory(beforeUserMessage)
-      if (res.session_id) dispatch(sessionActions.setCurrentSession(res.session_id))
+      const id = await outbox.prepareEdit(sid, payload.text)
+      if (!id || !stillCurrent()) return
+      const res = await api.truncateHistory(beforeUserMessage, sid)
+      if (res.session_id !== sid || !stillCurrent()) return
+      dispatch(chatActions.truncateTimelineFrom(payload.id))
+      await outbox.submitEdit(sid, id)
     } catch (e) {
       dispatch(chatActions.addMessage({
         role: 'system',
@@ -1957,8 +1964,6 @@ export const editMessage = createAsyncThunk(
       }))
       return
     }
-    dispatch(chatActions.truncateTimelineFrom(payload.id))
-    await dispatch(sendMessage({ text: payload.text }))
   },
 )
 
@@ -2912,10 +2917,13 @@ export const startFreshChat = createAsyncThunk(
 // Leave the current conversation intact if the server rejects the branch.
 export const startSessionBranch = createAsyncThunk(
   'session/startBranch',
-  async (expectedSessionId: string, { dispatch, getState }) =>
-    provisionNewChat(dispatch as AppDispatch, () => getState() as RootState, {
-      expectedSessionId, surfaceError: true,
-    }),
+  async (expectedSessionId: string, { dispatch, getState }) => {
+    const { workspaceKind, projectPath } = (getState() as RootState).session
+    if (workspaceKind === 'scratch' || !projectPath) return
+    return provisionNewChat(dispatch as AppDispatch, () => getState() as RootState, {
+      expectedSessionId, projectPath, workspaceKind, surfaceError: true,
+    })
+  },
 )
 
 export const startScratchChat = createAsyncThunk('session/startScratch', async (_, { dispatch, getState }) => {

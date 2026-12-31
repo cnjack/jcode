@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 
 func TestSessionSourcesScopePreviewAndRevocation(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	s, a, b := newTaskScopedControlServer(t)
 	record := func(project, text string) *session.Recorder {
 		r, err := session.NewRecorder(project, "test", "model")
@@ -90,4 +92,32 @@ func TestSessionSourcesScopePreviewAndRevocation(t *testing.T) {
 	if s.Engine != a || len(s.tasks) != 2 {
 		t.Fatal("history access activated another engine")
 	}
+}
+
+func TestStopCancelsCitationAdmission(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	s, eng, _ := newTaskScopedControlServer(t)
+	pending := s.admitChat(eng)
+	if pending == nil {
+		t.Fatal("no admission")
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/stop?task_id="+eng.taskID, nil)
+	w := httptest.NewRecorder()
+	s.handleStop(w, req)
+	if pending.ctx.Err() == nil || !strings.Contains(w.Body.String(), "stopped") {
+		t.Fatal(w.Body.String())
+	}
+	if _, err := s.submitMessageWithOptions(eng, "cancelled", "", "", eng.taskID, nil, submitMessageOptions{Admission: pending}); err == nil || eng.running.Load() {
+		t.Fatal("cancelled turn reached submit")
+	}
+	next := s.admitChat(eng)
+	if next == nil {
+		t.Fatal("admission not released")
+	}
+	pending.releaseIfPending(eng)
+	if next.ctx.Err() != nil || eng.runCancel == nil {
+		t.Fatal("older cleanup cancelled new turn")
+	}
+	next.releaseIfPending(eng)
 }

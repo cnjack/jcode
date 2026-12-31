@@ -17,10 +17,17 @@ sources. Old recordings without a header depend on a unique index record.
 Access changes block subsequent reads. They cannot retract data already sent
 to a provider.
 
-The optional `session_view.enabled` setting defaults to true. Set it to false
-and restart to revoke the three read tools and the source API. Unattended Web runs have no history tools. Model calls
-to these tools can read other conversations in the same workspace without a
-separate approval. A peer exposes user and assistant text and compaction
+Local search and user-selected excerpts are available by default. The model
+receives the selection only when the user sends it. The three history tools
+are absent from the model catalog by default, including in full access mode.
+To let a provider request other local history, explicitly set
+`session_view.allow_model_access` to true in the user config and restart.
+This grants access across providers within the same workspace. Manual mode
+also asks before each history tool call. A project cannot grant this access.
+Set `session_view.enabled` to false and restart to disable both paths.
+Unattended Web runs have no history tools.
+
+With model access enabled, a peer exposes user and assistant text and compaction
 summaries. Tool arguments, raw command output, files and attachments stay
 outside this projection. A model reading its own prior turns can also inspect
 bounded tool details. The unfinished turn is omitted from that tool.

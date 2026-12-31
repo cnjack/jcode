@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 func fixtureHome(t *testing.T) string {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 	return t.TempDir()
 }
 
@@ -49,6 +51,7 @@ func seedSession(t *testing.T, project, title string, write func(*session.Record
 // three top-level transports publish from their recorder.
 func callerEnv(id, project string) *Env {
 	env := NewEnv(project, "darwin")
+	env.SetSessionViewSettings(defaultSessionViewTestSettings())
 	env.SessionCallerFn = func() SessionCaller {
 		return SessionCaller{SessionID: id, Project: project}
 	}
@@ -214,6 +217,7 @@ func TestSessionToolsNoWorkspace(t *testing.T) {
 		rec.RecordUser("in-flight turn")
 	})
 	env := NewEnv(project, "darwin")
+	env.SetSessionViewSettings(defaultSessionViewTestSettings())
 	env.SessionCallerFn = func() SessionCaller { return SessionCaller{SessionID: id} }
 
 	for _, call := range []struct {
@@ -505,8 +509,8 @@ func TestSessionReadInvalidRangeEntryOffset(t *testing.T) {
 func TestSessionReadLongEntryContinuation(t *testing.T) {
 	project := fixtureHome(t)
 	// Longer than the 16 KiB per-call budget so the first content entry is cut.
-	long := strings.Repeat("alpha beta gamma delta epsilon ", 800)
-	selfID := seedSession(t, project, "", func(rec *session.Recorder) {
+	long := "prefix-only" + strings.Repeat("a", 16384) + "continuation-only"
+	selfID := seedSession(t, project, "long message", func(rec *session.Recorder) {
 		rec.RecordUser(long)
 		rec.RecordAssistant("short assistant reply")
 		rec.RecordUser("current turn") // excluded by self-read
@@ -525,8 +529,8 @@ func TestSessionReadLongEntryContinuation(t *testing.T) {
 	offset := continuationOffset(t, out)
 	continued := mustRun(t, env.NewSessionReadTool(),
 		`{"start":2,"entry_offset":`+itoa(offset)+`}`)
-	if !strings.Contains(continued, "alpha beta gamma delta epsilon") {
-		t.Fatalf("continuation read did not return the rest of the entry")
+	if offset != 16384 || !strings.Contains(continued, long[offset:]) || strings.Contains(continued, "prefix-only") || !strings.Contains(continued, "continuation-only") || strings.Contains(out, "continuation-only") {
+		t.Fatalf("offset=%d head=%q tail=%q", offset, continued[:min(len(continued), 250)], continued[max(0, len(continued)-130):])
 	}
 	if len(out) > defaultSessionViewTestSettings().MaxOutputBytes+4096 {
 		t.Fatalf("output %d bytes exceeds the per-call budget", len(out))
@@ -557,7 +561,7 @@ func continuationOffset(t *testing.T, out string) int {
 
 func defaultSessionViewTestSettings() appconfig.SessionViewResolved {
 	return appconfig.SessionViewResolved{
-		Enabled:        true,
+		Enabled: true, AllowModelAccess: true,
 		MaxResults:     20,
 		MaxEntryBytes:  4096,
 		MaxOutputBytes: 16384,
@@ -759,5 +763,37 @@ func TestSessionViewRenderListAndSearchFooters(t *testing.T) {
 		if !strings.Contains(search, want) {
 			t.Fatalf("search render missing %q in:\n%s", want, search)
 		}
+	}
+}
+
+func TestSessionViewRevokedToolsCannotReadHistory(t *testing.T) {
+	project := fixtureHome(t)
+	id := seedSession(t, project, "private", func(rec *session.Recorder) { rec.RecordUser("private") })
+	env := callerEnv(id, project)
+	read := env.NewSessionReadTool()
+	env.SetSessionViewSettings(appconfig.SessionViewSettings(&appconfig.Config{}))
+	if !env.SessionViewSettings().Enabled {
+		t.Fatal("user-directed search should remain available")
+	}
+	if _, err := read.InvokableRun(t.Context(), "{}"); err == nil {
+		t.Fatal("stale tool retained access")
+	}
+}
+
+func TestSessionViewFilteredWindowAndOmittedEntry(t *testing.T) {
+	settings := defaultSessionViewTestSettings()
+	result := sessionview.ReadResult{Total: 12}
+	for _, start := range []int{0, 3} {
+		text := renderSessionRead(result, sessionview.ReadRequest{Start: start}, settings)
+		if !strings.Contains(text, "No readable messages in this window") {
+			t.Fatal(text)
+		}
+	}
+	result.Entries = []sessionview.EntryView{{Seq: 2, Type: "user", Text: strings.Repeat("x", settings.MaxOutputBytes)}}
+	result.NextSeq = 4
+	result.Truncated = true
+	text := renderSessionRead(result, sessionview.ReadRequest{}, settings)
+	if !strings.Contains(text, "use start=4 to continue") {
+		t.Fatal("missing next entry marker")
 	}
 }

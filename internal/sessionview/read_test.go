@@ -494,3 +494,20 @@ func entrySeqs(views []EntryView) string {
 func utf8Len(s string) int {
 	return len([]rune(s))
 }
+
+func TestReadStructuredBudgetAndExactBoundary(t *testing.T) {
+	setupHome(t)
+	svc := New(Config{MaxOutputBytes: 4})
+	e := seqEntry{seq: 2, e: session.Entry{Type: session.EntryToolCall, Name: "bash", Args: "abcd"}}
+	for _, first := range []bool{true, false} {
+		v, n, _, omitted := svc.projectEntry(e, first, 2, 0, 4)
+		if n > 4 || n != len(v.Text)+len(v.Meta) || (!first && !omitted) {
+			t.Fatalf("budget mismatch %+v %d", v, n)
+		}
+	}
+	seedReadSession(t, "boundary", session.Entry{Type: session.EntryUser, Content: "abcd"}, session.Entry{Type: session.EntryAssistant, Content: "next"})
+	res, err := svc.Read(t.Context(), readCaller(), ReadRequest{SessionID: "boundary"})
+	if err != nil || res.Bytes != 4 || res.NextSeq != 3 {
+		t.Fatalf("result=%+v err=%v", res, err)
+	}
+}

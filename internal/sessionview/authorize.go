@@ -110,7 +110,10 @@ func (s *Service) ResolveTarget(ctx context.Context, c Caller, id string) (Targe
 		}
 	}()
 
-	first, hasFirst, err := readFirstEntry(f)
+	first, hasFirst, err := readFirstEntry(ctx, f)
+	if ctx.Err() != nil {
+		return target, ctx.Err()
+	}
 	if err != nil {
 		var syn *json.SyntaxError
 		var typ *json.UnmarshalTypeError

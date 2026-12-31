@@ -139,6 +139,36 @@ export class Outbox {
     return !!row && saved
   }
 
+  // Save the replacement before truncating anything. A staged source belongs
+  // to the composer. Conflicting edits stay as separate, unsent drafts.
+  async prepareEdit(sid: string, text: string) {
+    const generation = this.generation
+    await this.start()
+    if (!sid || this.generation !== generation) return
+    const id = messageId()
+    const row = await this.update(sid, q => {
+      q.items.push({ id, text, state: 'draft' })
+    })
+    if (!row) return
+    if (row.staged || first(row)) {
+      this.notice(sid, 'changed')
+      return
+    }
+    return id
+  }
+
+  async submitEdit(sid: string, id: string) {
+    let queued = false
+    const row = await this.update(sid, q => {
+      const draft = q.items.find(m => m.id === id && m.state === 'draft')
+      if (q.staged || first(q) || !draft) return
+      draft.state = 'queued'
+      queued = true
+    })
+    if (row && !queued) this.notice(sid, 'changed')
+    if (row && queued) this.wake(sid)
+  }
+
   async enqueue(sid: string, message: LocalMessage, draft = false) {
     const generation = this.generation
     try {
@@ -244,7 +274,7 @@ export class Outbox {
     if (!head || scope !== this.snapshot.scope) return
     const { id } = head
     const pending = !editable(head.state)
-    if ((!pending && q?.paused) || ['failed', 'missingFile', 'unavailable'].includes(head.state)) return
+    if ((!pending && q?.paused) || ['failed', 'missingFile', 'unavailable', 'sourceUnavailable'].includes(head.state)) return
     const steer = id === steerId && !pending && !head.citation && !head.files?.length && !head.images?.length && !head.text.startsWith('/')
     const transition = (state: SendState, fallback = false) => this.update(sid, row => {
       const item = first(row)

@@ -30,6 +30,7 @@ beforeEach(async () => {
   store.dispatch(chatActions.clearChat())
   store.dispatch(sessionActions.setCurrentSession(sid))
   store.dispatch(sessionActions.setProjectPath('/test'))
+  store.dispatch(sessionActions.setWorkspaceKind('project'))
   vi.spyOn(outbox, 'getSnapshot').mockReturnValue({ scope, queues: new Map(), notices: new Map() })
   vi.spyOn(outbox, 'stage').mockResolvedValue(true)
   vi.spyOn(api, 'sessionSearch').mockResolvedValue({ hits: [hit], eligible: 1 })
@@ -61,6 +62,22 @@ describe('session references', () => {
     const selected = { ...ref, start: 4, end: 6 }
     await waitFor(() => expect(outbox.stage).toHaveBeenCalledWith(sid, { ...selected, branch: false }, scope, undefined))
     expect(api.sessionExcerpt).toHaveBeenLastCalledWith(sid, { citation: selected })
+  })
+  it('keeps an unbound conversation in place without provisioning another workspace', async () => {
+    store.dispatch(sessionActions.setWorkspaceKind('scratch'))
+    await selectPeer()
+    expect(screen.queryByText('Start a branch')).toBeNull()
+  })
+  it('ignores late preview responses after returning to the cached search results', async () => {
+    vi.mocked(api.sessionExcerpt).mockResolvedValueOnce({ ...excerpt, next: 8 })
+    await selectPeer()
+    let finish!: (result: typeof excerpt) => void
+    vi.mocked(api.sessionExcerpt).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    fireEvent.click(screen.getByLabelText(i18n.t('historySource.next')))
+    fireEvent.click(screen.getByLabelText(i18n.t('historySource.back')))
+    await act(async () => finish(excerpt))
+    expect(screen.queryByLabelText('Source text')).toBeNull()
+    expect(screen.getByRole('button', { name: /Earlier task/ })).toBeTruthy()
   })
   it('rejects stale sources before creating a new task', async () => {
     const create = vi.spyOn(api, 'newSession')

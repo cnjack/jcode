@@ -508,7 +508,12 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 		if taskID != "" && trec != nil {
 			trec.SetUUID(taskID)
 		}
-		tenv.SetSessionViewSettings(config.SessionViewSettings(nil))
+		// Local source browsing remains available while a provider needs login.
+		if !excludeInteractive && exec == nil {
+			tenv.SetSessionViewSettings(config.SessionViewSettings(taskCfg))
+		} else {
+			tenv.SetSessionViewSettings(config.SessionViewSettings(nil))
+		}
 		rebindSession := wireSessionCaller(tenv, trec)
 		imageLedger, imageLedgerErr := newImageUsageLedger(trec)
 		if imageLedgerErr != nil {

@@ -15,6 +15,7 @@ import (
 func setupHome(t *testing.T) {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
 }
 
 func sessionsDir(t *testing.T) string {

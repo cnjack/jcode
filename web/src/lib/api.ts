@@ -86,10 +86,10 @@ export const api = {
     request<Activity>(`/api/tasks/${encodeURIComponent(session)}/activity/${encodeURIComponent(id)}`, { cache: 'no-store' }),
   stopActivity: (session: string, id: string) =>
     request<Activity>(`/api/tasks/${encodeURIComponent(session)}/activity/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
-  truncateHistory: (beforeUserMessage: number) =>
+  truncateHistory: (beforeUserMessage: number, taskId?: string) =>
     request<{ status: string; session_id: string }>('/api/history/truncate', {
       method: 'POST',
-      body: JSON.stringify({ before_user_message: beforeUserMessage }),
+      body: JSON.stringify({ before_user_message: beforeUserMessage, task_id: taskId }),
     }),
   health: () =>
     request<{ status: string; version: string; pwd: string; project?: string; workspace_key?: string; workspace_kind?: WorkspaceKind; provider: string; model: string; agent?: string; mode: string; session_id: string; fresh_session?: boolean; recent_project?: string; recent_session_id?: string; recent_workspace_kind?: WorkspaceKind; running: boolean; image_support?: boolean; needs_setup?: boolean; auth_required?: boolean }>(

@@ -465,13 +465,23 @@ func (s *Server) handleTruncateHistory(w http.ResponseWriter, r *http.Request) {
 		// BeforeUserMessage: keep all history entries that come before the
 		// Nth user message (0-indexed). Everything from that user message
 		// onward is discarded. Pass 0 to clear everything.
-		BeforeUserMessage int `json:"before_user_message"`
+		BeforeUserMessage int    `json:"before_user_message"`
+		TaskID            string `json:"task_id,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
 		return
 	}
 
+	if req.TaskID != "" && req.TaskID != eng.taskID {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "the active conversation changed"})
+		return
+	}
+	if !s.tryStartEngine(eng) {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "the active conversation is busy or unavailable"})
+		return
+	}
+	defer eng.running.Store(false)
 	// Capture the recorder under eng.emu (same lock submitMessage uses) but do
 	// file I/O outside the lock.
 	eng.emu.Lock()
@@ -480,6 +490,11 @@ func (s *Server) handleTruncateHistory(w http.ResponseWriter, r *http.Request) {
 	sessionID := ""
 	if rec != nil {
 		sessionID = rec.UUID()
+	}
+
+	if req.TaskID != "" && sessionID != req.TaskID {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "the original recording is unavailable"})
+		return
 	}
 
 	// Persist first — if the file rewrite fails we abort without touching

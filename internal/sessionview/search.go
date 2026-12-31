@@ -188,7 +188,7 @@ type scanOutcome struct {
 // fail the whole search.
 func (s *Service) scanCandidate(ctx context.Context, c Caller, cand candidate, q Query, prefilter func([]byte) bool) scanOutcome {
 	var out scanOutcome
-	f, opened, ok := s.openCandidate(cand, c.Project)
+	f, opened, ok := s.openCandidate(ctx, cand, c.Project)
 	out.opened = opened
 	if !ok {
 		return out

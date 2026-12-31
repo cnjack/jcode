@@ -163,7 +163,7 @@ func (s *Service) List(ctx context.Context, c Caller, o ListOptions) (ListResult
 		if len(res.Sessions) >= limit || !s.now().Before(deadline) {
 			break
 		}
-		f, _, ok := s.openCandidate(cand, c.Project)
+		f, _, ok := s.openCandidate(ctx, cand, c.Project)
 		if !ok {
 			continue
 		}
@@ -197,13 +197,13 @@ type ListResult struct {
 // The returned handle is rewound to offset 0 and is the SAME handle the caller
 // must stream from (N5). opened reports whether os.Open succeeded; ok reports
 // whether the file passed the re-check.
-func (s *Service) openCandidate(cand candidate, project string) (f *os.File, opened, ok bool) {
+func (s *Service) openCandidate(ctx context.Context, cand candidate, project string) (f *os.File, opened, ok bool) {
 	f, err := openHistory(cand.path)
 	if err != nil {
 		s.logf("[session_view] skip target=%s reason=open_failed err=%v", cand.meta.UUID, err)
 		return nil, false, false
 	}
-	first, hasFirst, err := readFirstEntry(f)
+	first, hasFirst, err := readFirstEntry(ctx, f)
 	if err != nil || !hasFirst {
 		s.logf("[session_view] skip target=%s reason=first_line_corrupt", cand.meta.UUID)
 		_ = f.Close()

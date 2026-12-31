@@ -194,7 +194,8 @@ func (e *Env) sessionViewCaller() (sessionview.Caller, error) {
 	if strings.TrimSpace(caller.SessionID) == "" {
 		return sessionview.Caller{}, sessionViewNoCallerError()
 	}
-	if !e.SessionViewSettings().Enabled || (caller.Project != "" && caller.Project != e.Pwd()) {
+	settings := e.SessionViewSettings()
+	if !settings.Enabled || !settings.AllowModelAccess || (caller.Project != "" && caller.Project != e.Pwd()) {
 		return sessionview.Caller{}, sessionViewNoCallerError()
 	}
 	c, err := sessionview.LocalCaller(caller.SessionID, caller.Project, e.IsRemote())

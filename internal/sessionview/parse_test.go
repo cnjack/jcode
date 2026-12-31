@@ -1,9 +1,11 @@
 package sessionview
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -72,6 +74,11 @@ func TestParseSessionTolerant(t *testing.T) {
 			name:      "blank lines ignored",
 			data:      []byte("\n\n" + string(rawJSON(t, start)) + "\n\n\n" + string(rawJSON(t, user)) + "\n\n"),
 			wantTotal: 2, wantStart: true,
+		},
+		{
+			name:      "oversized torn fragment",
+			data:      append(append(rawJSON(t, start), '\n'), bytes.Repeat([]byte("x"), maxLineBytes+1024)...),
+			wantTotal: 1, wantCorrupt: 1, wantStart: true, wantTorn: true,
 		},
 		{
 			name: "oversized line skipped",
@@ -303,7 +310,7 @@ func TestReadFirstEntrySkipsBlankLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	entry, ok, err := readFirstEntry(f)
+	entry, ok, err := readFirstEntry(t.Context(), f)
 	if err != nil || !ok {
 		t.Fatalf("readFirstEntry: ok=%t err=%v", ok, err)
 	}
@@ -312,5 +319,19 @@ func TestReadFirstEntrySkipsBlankLines(t *testing.T) {
 	}
 	if !strings.HasPrefix(string(data), "\n\n") {
 		t.Fatal("fixture sanity")
+	}
+}
+
+func TestReadRawLineStopsAtOversizeHeaderAndCancellation(t *testing.T) {
+	input := strings.NewReader(strings.Repeat("x", maxLineBytes*2))
+	br := bufio.NewReaderSize(input, readBufferSize)
+	line, err := readRawLine(t.Context(), br, false)
+	if err != nil || !line.tooLong || input.Len() < maxLineBytes-readBufferSize {
+		t.Fatalf("drained damaged header %d %v", input.Len(), err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err = readRawLine(ctx, br, true); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
 	}
 }
