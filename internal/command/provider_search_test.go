@@ -593,3 +593,32 @@ func invokeProviderSearchCommandTool(
 		t.Fatal(err)
 	}
 }
+
+func TestMCPTaskScopeRequiresMatchingAuthority(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const name = "mcp__authority__lookup"
+	internaltools.RegisterMCPToolIdentity(name, "authority", "lookup")
+	srv := &config.MCPServer{Type: "http", URL: "https://example.test/mcp", Source: "global", Headers: map[string]string{"Authorization": "opaque"}}
+	catalog := &providerSearchMCPCatalog{BoundServers: map[string]*config.MCPServer{"authority": srv}, Tools: []tool.BaseTool{&providerSearchCommandTool{info: &schema.ToolInfo{Name: name}}}}
+	for _, tc := range []struct {
+		action string
+		count  int
+	}{{"same", 1}, {"disabled", 0}, {"project", 0}, {"secret", 0}, {"missing", 0}} {
+		cfg := srv.Clone()
+		switch tc.action {
+		case "disabled":
+			cfg.Disabled = true
+		case "project":
+			cfg.Source = "project"
+			cfg.Project = t.TempDir()
+		case "secret":
+			cfg.Headers["Authorization"] = "new-account"
+		case "missing":
+			cfg = nil
+		}
+		task := &config.Config{MCPServers: map[string]*config.MCPServer{"authority": cfg}}
+		if n := len(catalog.forTask(t.Context(), task).Tools); n != tc.count {
+			t.Errorf("%s got %d", tc.action, n)
+		}
+	}
+}

@@ -351,6 +351,7 @@ export function createWSHandlers(
         }))
       }
     },
+    onMCPChanged: () => window.dispatchEvent(new Event('jcode:mcp-changed')),
     onSessionReset: () => dispatch(chatActions.clearChat()),
   }
   return handlers

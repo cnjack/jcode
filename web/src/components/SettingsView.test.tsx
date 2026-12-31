@@ -45,6 +45,26 @@ beforeEach(async () => {
 })
 
 describe('SettingsView', () => {
+  it('starts only the selected MCP server and updates session availability in place', async () => {
+    const base = { name: 'docs', type: 'http', enabled: true, oauth: false, has_auth: false }
+    const list = vi.spyOn(api, 'mcpList').mockResolvedValue({ servers: { docs: { ...base, status: 'idle' } } })
+    const refresh = vi.spyOn(api, 'mcpRefresh').mockResolvedValue({ ok: true })
+    store.dispatch(uiActions.setSettingsTab('mcp'))
+    renderView()
+    const start = await screen.findByRole('button', { name: 'Start docs' })
+    expect(refresh).not.toHaveBeenCalled()
+    list.mockResolvedValue({ servers: { docs: { ...base, status: 'connected', tool_count: 2, callable: ['mcp__docs__read'] } } })
+    fireEvent.click(start)
+    await screen.findByText('2 discovered · 1 available in this session')
+    expect(refresh).toHaveBeenCalledExactlyOnceWith('docs')
+    fireEvent.click(screen.getByText('2 discovered · 1 available in this session'))
+    expect(screen.getByText('mcp__docs__read')).toBeTruthy()
+    list.mockResolvedValue({ servers: { docs: { ...base, status: 'connected', tool_count: 2, callable: [], restriction: 'plan' } } })
+    window.dispatchEvent(new Event('jcode:mcp-changed'))
+    await screen.findByText('MCP tools are unavailable in Plan mode.')
+    expect(screen.queryByText('mcp__docs__read')).toBeNull()
+  })
+
   it('builds an independent OpenAI Images endpoint without enabling provider policy', () => {
     expect(buildImageEndpointConfig(
       true,

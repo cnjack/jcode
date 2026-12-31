@@ -205,6 +205,10 @@ function cmToDetail(cm: CatalogModel): CustomModelDetail {
 function mcpStatusLabel(info: MCPServerInfo, t: (k: string) => string): string {
   if (!info.enabled) return t('settings.mcp.status.disabled')
   switch (info.status) {
+    case 'connecting':
+      return t('settings.mcp.connecting')
+    case 'idle':
+      return t('settings.mcp.idle')
     case 'connected':
       return t('settings.mcp.status.connected')
     case 'needs_auth':
@@ -238,6 +242,14 @@ export function SettingsView() {
   // The active tab lives in the store so other surfaces (CloudBadge, command
   // palette) can deep-link to a specific section.
   const tab = useAppSelector((s) => s.ui.settingsTab)
+  const [compact, setCompact] = useState(() => window.matchMedia?.('(max-width: 639px)').matches ?? false)
+  useEffect(() => {
+    const query = window.matchMedia?.('(max-width: 639px)')
+    if (!query) return
+    const resize = () => setCompact(query.matches)
+    query.addEventListener('change', resize)
+    return () => query.removeEventListener('change', resize)
+  }, [])
   const setTab = (id: TabId) => dispatch(uiActions.setSettingsTab(id))
 
   const back = () => dispatch(uiActions.setView('chat'))
@@ -246,10 +258,21 @@ export function SettingsView() {
     // First-class view inside the workspace main column (M18): the global
     // Sidebar stays visible; this surface brings its own section rail + inset
     // content panel, same geometry as the chat page.
-    <div className="settings-shell flex min-h-0 flex-1 overflow-hidden bg-[var(--color-background)] text-[var(--color-foreground)]">
+    <div className="settings-shell flex min-h-0 flex-1 flex-col overflow-hidden sm:flex-row bg-[var(--color-background)] text-[var(--color-foreground)]">
       {/* Section rail: shell tone, no border. Holds the vertical section nav
           (full-width buttons, active one highlighted) with a "Back" action
           pinned to the bottom. */}
+      {compact ? (
+        <nav aria-label={t('nav.settings')} className="flex shrink-0 items-center gap-3 px-3 py-2">
+          <button type="button" aria-label={t('settings.backToWorkspace')} className={BTN_GHOST} onClick={back}>
+            <ArrowLeftIcon className="h-4 w-4" />
+          </button>
+          <select aria-label={t('nav.settings')} className={`${INPUT} min-w-0 flex-1`} value={tab}
+            onChange={(event) => setTab(event.target.value as TabId)}>
+            {TABS.map(({ id }) => <option key={id} value={id}>{t(`settings.tabs.${id}`)}</option>)}
+          </select>
+        </nav>
+      ) : (
       <nav
         aria-label={t('nav.settings')}
         className="flex w-52 shrink-0 flex-col gap-0.5 overflow-y-auto p-3"
@@ -294,16 +317,17 @@ export function SettingsView() {
           {t('settings.backToWorkspace')}
         </button>
       </nav>
+      )}
 
       {/* Right column: inset surface content panel (mirrors .settings-panel /
           .chat-panel). Only this panel scrolls; each section is centered and
           width-capped (max-w-3xl). No header bar — the rail conveys navigation. */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <div
           className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-2xl)] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-[var(--shadow-sm)]"
-          style={{ margin: '4px 14px 14px 4px' }}
+          style={{ margin: compact ? '0 8px 8px' : '4px 14px 14px 4px' }}
         >
-          <div className="min-h-0 flex-1 overflow-y-auto px-8 py-7 [&>*]:mx-auto [&>*]:max-w-3xl">
+          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-8 sm:py-7 [&>*]:mx-auto [&>*]:max-w-3xl">
             {tab === 'general' && <GeneralTab />}
             {tab === 'cloud' && <CloudTab />}
             {tab === 'appearance' && <AppearanceTab />}
@@ -2781,6 +2805,7 @@ interface MCPHeaderRow {
   value: string
 }
 export interface MCPForm {
+  onDemand: boolean
   name: string
   transport: 'local' | 'http' | 'sse'
   url: string
@@ -2801,6 +2826,7 @@ export interface MCPForm {
 
 export function emptyMCPForm(): MCPForm {
   return {
+    onDemand: false,
     name: '',
     transport: 'http',
     url: '',
@@ -2835,7 +2861,7 @@ export function buildMCPRequest(form: MCPForm, editing: boolean): MCPServerReque
   const removedHeaders = editing
     ? form.originalHeaderKeys.filter((key) => !activeHeaderKeys.has(key.trim().toLowerCase()))
     : []
-  const req: MCPServerRequest = { name: form.name.trim(), type: form.transport }
+  const req: MCPServerRequest = { name: form.name.trim(), type: form.transport, on_demand: form.onDemand }
 
   if (form.transport === 'local') {
     req.command = form.command.trim()
@@ -2876,22 +2902,59 @@ function MCPTab() {
   const [loginMsgFor, setLoginMsgFor] = useState('')
   const pollRef = useRef<number | null>(null)
 
+  const taskId = useAppSelector((s) => s.session.currentSessionId)
+  const wsConnected = useAppSelector((s) => s.session.wsConnected)
+  const version = useRef(0)
+  const [connectionError, setConnectionError] = useState('')
+  const [refreshing, setRefreshing] = useState('')
+
   async function load() {
-    setLoading(true)
+    const id = ++version.current
     try {
-      const r = await api.mcpList()
-      setServers(r.servers)
-    } catch {
-      /* ignore */
+      const r = await api.mcpList(taskId)
+      if (id === version.current) {
+        setServers(r.servers)
+        setConnectionError('')
+      }
+    } catch (err) {
+      if (id === version.current) setConnectionError(err instanceof Error ? err.message : t('settings.mcp.status.error'))
+    } finally {
+      if (id === version.current) setLoading(false)
     }
-    setLoading(false)
   }
 
   useEffect(() => {
-    void load()
-    return () => stopPoll()
+    const update = () => { void load() }
+    window.addEventListener('jcode:mcp-changed', update)
+    update()
+    return () => {
+      version.current++
+      window.removeEventListener('jcode:mcp-changed', update)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [taskId, wsConnected])
+
+  useEffect(() => () => stopPoll(), [])
+
+  // Limit fallback polling to the visible list while discovery is pending.
+  useEffect(() => {
+    if (editing !== null || !Object.values(servers).some(s => s.status === 'connecting' || s.status === 'configured')) return
+    const timer = window.setTimeout(() => void load(), 1500)
+    return () => window.clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [servers, editing, taskId])
+
+  async function refresh(name: string) {
+    setRefreshing(name)
+    try {
+      await api.mcpRefresh(name)
+      await load()
+    } catch (err) {
+      setConnectionError(err instanceof Error ? err.message : t('settings.mcp.status.error'))
+    } finally {
+      setRefreshing('')
+    }
+  }
 
   function stopPoll() {
     if (pollRef.current) {
@@ -2910,6 +2973,7 @@ function MCPTab() {
     const oauth = info.oauth_config
     setForm({
       name: info.name,
+      onDemand: !!info.on_demand,
       transport: info.type === 'stdio' || info.type === '' ? 'local' : (info.type as 'http' | 'sse'),
       url: info.url ?? '',
       command: info.command ?? '',
@@ -3221,6 +3285,10 @@ function MCPTab() {
               </>
             )}
 
+            <label className="flex items-center gap-2 text-xs text-[var(--color-foreground)]">
+              <input type="checkbox" checked={form.onDemand} onChange={(e) => setForm((f) => ({ ...f, onDemand: e.target.checked }))} />
+              {t('settings.mcp.onDemand')}
+            </label>
             {formError && <div className="text-[11px] text-[var(--color-destructive)]">{formError}</div>}
           </div>
           <div className="flex justify-end gap-2 border-t border-[var(--color-border)] bg-[var(--color-muted)] px-3.5 py-3">
@@ -3248,6 +3316,7 @@ function MCPTab() {
         </button>
       </div>
 
+      {connectionError && <div role="alert" className="mb-2 break-words text-xs text-[var(--color-error-fg)]">{connectionError}</div>}
       {loading ? (
         <div className="animate-pulse py-6 text-center text-xs text-[var(--color-muted-foreground)]">{t('common.loading')}</div>
       ) : serverList.length === 0 ? (
@@ -3266,12 +3335,12 @@ function MCPTab() {
                 className="flex flex-col rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5"
                 data-muted={!info.enabled ? 'true' : 'false'}
               >
-                <div className="flex w-full items-center gap-3">
+                <div className="flex w-full flex-wrap items-center gap-3">
                   <div className="grid h-7 w-7 shrink-0 place-items-center rounded-[var(--radius-md)] text-[var(--color-muted-foreground)]">
                     <Icon className="h-3.5 w-3.5" />
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2 text-[12px] font-medium text-[var(--color-foreground)]">
+                  <div className="min-w-0 flex-[1_1_9rem]">
+                    <div className="flex flex-wrap items-center gap-2 break-all text-[12px] font-medium text-[var(--color-foreground)]">
                       {name}
                       <span className={CHIP}>{info.type || 'stdio'}</span>
                       {info.scope === 'project' && <span className={CHIP_ACCENT}>{t('settings.scope.project')}</span>}
@@ -3283,7 +3352,19 @@ function MCPTab() {
                       {info.type === 'sse' || info.type === 'http' ? info.url : info.command}
                     </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                    {info.enabled && (
+                      <button
+                        type="button"
+                        className={`${BTN_GHOST} ${BTN_XS}`}
+                        disabled={refreshing === name || info.status === 'connecting'}
+                        onClick={() => void refresh(name)}
+                        aria-label={`${info.status === 'idle' ? t('settings.mcp.start') : t('settings.mcp.refresh')} ${name}`}
+                      >
+                        <ArrowPathIcon className={`h-3.5 w-3.5 ${refreshing === name ? 'animate-spin' : ''}`} />
+                        {info.status === 'idle' && t('settings.mcp.start')}
+                      </button>
+                    )}
                     <button type="button" className={`${BTN_GHOST} ${BTN_XS}`} onClick={() => openEdit(info)}>
                       {t('common.edit')}
                     </button>
@@ -3297,6 +3378,19 @@ function MCPTab() {
                     <Switch on={info.enabled} onClick={() => toggle(name, !info.enabled)} />
                   </div>
                 </div>
+                {info.status === 'connected' && info.tool_count !== undefined && (
+                  <div className="mt-1 text-[11px] text-[var(--color-muted-foreground)] sm:pl-10">
+                    {info.callable?.length ? (
+                      <details>
+                        <summary className="cursor-pointer">{t('settings.mcp.availability', { total: info.tool_count, available: info.callable.length })}</summary>
+                        <ul className="mt-1 space-y-0.5 break-all font-mono">
+                          {info.callable.map(tool => <li key={tool}>{tool}</li>)}
+                        </ul>
+                      </details>
+                    ) : t('settings.mcp.availability', { total: info.tool_count, available: 0 })}
+                    {info.restriction && <div>{t(`settings.mcp.restrictions.${info.restriction}`)}</div>}
+                  </div>
+                )}
                 {/* OAuth login row */}
                 {(info.type === 'http' || info.type === 'sse') && (info.oauth || info.status === 'needs_auth') && (
                   <div className="mt-2 flex items-center gap-2 pl-10">
@@ -3312,7 +3406,7 @@ function MCPTab() {
                           ? t('settings.mcp.reauth')
                           : t('settings.mcp.login')}
                     </button>
-                    {info.has_auth && <span className={CHIP + ' !bg-[var(--color-success-bg)] !text-[var(--color-success-fg)]'}>{t('settings.mcp.authenticated')}</span>}
+                    {info.has_auth && info.status !== 'needs_auth' && <span className={CHIP + ' !bg-[var(--color-success-bg)] !text-[var(--color-success-fg)]'}>{t('settings.mcp.authenticated')}</span>}
                   </div>
                 )}
                 {loginBusy === name && loginMsg && (
@@ -3322,7 +3416,7 @@ function MCPTab() {
                   <div className="mt-1 pl-10 text-[10px] text-[var(--color-warning-fg)]">{loginMsg}</div>
                 )}
                 {info.error && (
-                  <div className="mt-1 pl-10 font-mono text-[10px] text-[var(--color-error-fg)]">{info.error}</div>
+                  <div className="mt-1 break-all font-mono text-[10px] text-[var(--color-error-fg)] sm:pl-10">{info.error}</div>
                 )}
               </div>
             )

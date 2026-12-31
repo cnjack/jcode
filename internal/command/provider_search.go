@@ -34,8 +34,10 @@ const (
 // prevents a newly-approved request from reaching an endpoint that still holds
 // the previous credential.
 type providerSearchMCPCatalog struct {
-	Tools       []tool.BaseTool
-	ConfigEpoch string
+	// BoundServers is present only for a live registry snapshot.
+	BoundServers map[string]*config.MCPServer
+	Tools        []tool.BaseTool
+	ConfigEpoch  string
 }
 
 // configuredProviderSearchMCPTools wraps every tool owned by the reserved
@@ -119,6 +121,29 @@ func configuredProviderSearchMCPCatalog(
 	return configuredProviderSearchMCPTools(
 		ctx, cfg, recorder, ledger, catalog.Tools, runtimeLoader,
 	)
+}
+
+// forTask projects registry tools through the task's effective config.
+// A project may suppress or override a global server; it must never inherit
+// a transport configured for a different project or credential.
+func (c *providerSearchMCPCatalog) forTask(ctx context.Context, cfg *config.Config) *providerSearchMCPCatalog {
+	if c == nil || c.BoundServers == nil {
+		return c
+	}
+	allowed := providertools.EffectiveMCPServers(cfg)
+	filtered := *c
+	filtered.Tools = nil
+	for _, candidate := range c.Tools {
+		info, err := candidate.Info(ctx)
+		if err != nil || info == nil {
+			continue
+		}
+		name, ok := tools.MCPServerForTool(info.Name)
+		if ok && c.BoundServers[name].SameConnection(allowed[name]) {
+			filtered.Tools = append(filtered.Tools, candidate)
+		}
+	}
+	return &filtered
 }
 
 func newProviderSearchMCPCatalog(cfg *config.Config, candidates []tool.BaseTool) *providerSearchMCPCatalog {

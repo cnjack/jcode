@@ -60,8 +60,9 @@ type Engine struct {
 	// retired permanently closes this engine to new run/focus claims. Lifecycle
 	// transitions set it while holding Server.tasksMu -> Server.mu; readers use
 	// the atomic fast-path after resolving an engine pointer.
-	retired atomic.Bool
-	deleted atomic.Bool // reject delayed durable sends after deleting the active transcript
+	retired       atomic.Bool
+	catalogFailed atomic.Bool // last tool catalog rebuild failed for this engine
+	deleted       atomic.Bool // reject delayed durable sends after deleting the active transcript
 	// teardownOnce makes resource release idempotent across shutdown, failed
 	// publication, and concurrent cleanup paths.
 	teardownOnce sync.Once
@@ -395,6 +396,7 @@ func (e *Engine) applyModelSwitch(ag *adk.ChatModelAgent, provider, model string
 	e.emu.Lock()
 	e.agent = ag
 	e.agentRevision++
+	e.catalogFailed.Store(false)
 	e.providerName = provider
 	e.modelName = model
 	rec := e.recorder
@@ -416,6 +418,7 @@ func (e *Engine) applyModeSwitch(modeStr string, ag *adk.ChatModelAgent) {
 		e.agent = ag
 	}
 	e.agentRevision++
+	e.catalogFailed.Store(false)
 }
 
 func (e *Engine) applyAgentRoleSwitch(roleName string, built *AgentRoleBuild) {
@@ -427,6 +430,7 @@ func (e *Engine) applyAgentRoleSwitch(roleName string, built *AgentRoleBuild) {
 		e.modelName = built.Model
 	}
 	e.agentRevision++
+	e.catalogFailed.Store(false)
 	rec := e.recorder
 	e.emu.Unlock()
 	if rec != nil {
@@ -443,6 +447,7 @@ func (e *Engine) setAgent(ag *adk.ChatModelAgent) {
 	defer e.emu.Unlock()
 	e.agent = ag
 	e.agentRevision++
+	e.catalogFailed.Store(false)
 }
 
 // installAgentIfRevision atomically installs a rebuilt agent only if no other
@@ -455,6 +460,7 @@ func (e *Engine) installAgentIfRevision(ag *adk.ChatModelAgent, revision uint64)
 	}
 	e.agent = ag
 	e.agentRevision++
+	e.catalogFailed.Store(false)
 	return true
 }
 

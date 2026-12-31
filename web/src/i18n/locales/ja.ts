@@ -649,6 +649,17 @@ export default {
       customModelNamePlaceholder: '表示名（任意）',
     },
     mcp: {
+      connecting: '接続中',
+      idle: '起動待ち',
+      onDemand: 'MCP 設定から手動で起動',
+      start: '起動',
+      refresh: '更新',
+      availability: '検出 {total} 件 · このセッションで利用可能 {available} 件',
+      restrictions: {
+        plan: 'プランモードでは MCP ツールを利用できません。',
+        scope: 'ワークスペースまたはツールのポリシーにより利用が制限されています。',
+        no_session: 'セッションを選択して権限を確認してください。',
+      },
       title: 'MCP サーバー',
       add: '+ サーバーを追加',
       addServer: 'サーバーを追加',

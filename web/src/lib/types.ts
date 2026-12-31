@@ -321,6 +321,10 @@ export interface ProjectInfo {
 
 // MCP types
 export interface MCPServerInfo {
+  on_demand?: boolean
+  tool_count?: number
+  callable?: string[]
+  restriction?: 'plan' | 'scope' | 'no_session'
   name: string
   type: string
   command?: string
@@ -351,6 +355,7 @@ export interface MCPListResponse {
 
 // Request body for creating/updating an MCP server.
 export interface MCPServerRequest {
+  on_demand?: boolean
   name: string
   type: string // local | http | sse
   url?: string

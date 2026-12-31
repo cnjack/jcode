@@ -365,7 +365,9 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify(patch),
     }),
-  mcpList: () => request<MCPListResponse>('/api/mcp'),
+  mcpList: (taskId?: string | null) => request<MCPListResponse>(taskId ? `/api/mcp?task_id=${encodeURIComponent(taskId)}` : '/api/mcp'),
+  mcpRefresh: (name: string) =>
+    request<{ ok: boolean }>(`/api/mcp/${encodeURIComponent(name)}/refresh`, { method: 'POST' }),
   mcpToggle: (name: string, enabled: boolean) =>
     request<{ status: string }>(`/api/mcp/${encodeURIComponent(name)}/toggle`, {
       method: 'POST',

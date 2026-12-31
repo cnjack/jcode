@@ -760,6 +760,17 @@ export default {
       switchModel: 'Switch model',
     },
     mcp: {
+      connecting: 'Connecting',
+      idle: 'Waiting to start',
+      onDemand: 'Start manually from MCP settings',
+      start: 'Start',
+      refresh: 'Refresh',
+      availability: '{total} discovered · {available} available in this session',
+      restrictions: {
+        plan: 'MCP tools are unavailable in Plan mode.',
+        scope: 'The current workspace or tool policy restricts access.',
+        no_session: 'Select a session to check access.',
+      },
       title: 'MCP Servers',
       add: '+ Add server',
       addServer: 'Add server',

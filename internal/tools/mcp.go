@@ -12,11 +12,9 @@ import (
 	"strings"
 	"sync"
 
-	mcpp "github.com/cloudwego/eino-ext/components/tool/mcp"
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 	"github.com/cnjack/jcode/internal/config"
-	"github.com/mark3labs/mcp-go/mcp"
 )
 
 const (
@@ -105,10 +103,12 @@ func MCPDisplayNameForTool(toolName string) (string, bool) {
 }
 
 type MCPStatus struct {
-	Name      string
-	ToolCount int
-	Error     error
-	Running   bool
+	Name       string
+	ToolCount  int
+	Error      error
+	Running    bool
+	Connecting bool
+	Idle       bool
 	// NeedsAuth is true when the server returned an OAuth authorization
 	// challenge — the user must log in before tools become available.
 	NeedsAuth bool
@@ -117,81 +117,6 @@ type MCPStatus struct {
 type mcpServerToolSet struct {
 	serverName string
 	tools      []tool.BaseTool
-}
-
-// LoadMCPTools establishes connections to configured MCP servers and fetches
-// their tools. Servers are connected in name order and their model-visible tool
-// names are normalized as one catalog so sanitization collisions are stable.
-func LoadMCPTools(ctx context.Context, mcpConfig map[string]*config.MCPServer) ([]tool.BaseTool, []MCPStatus) {
-	serverNames := sortedEnabledMCPServerNames(mcpConfig)
-	statuses := make([]MCPStatus, 0, len(serverNames))
-	loaded := make([]mcpServerToolSet, 0, len(serverNames))
-	statusIndexes := make(map[string]int, len(serverNames))
-
-	for _, name := range serverNames {
-		srv := mcpConfig[name]
-		status := MCPStatus{Name: name}
-
-		cli, err := buildMCPClient(name, srv)
-		if err != nil {
-			status.Error = fmt.Errorf("client create failed: %w", err)
-			statuses = append(statuses, status)
-			continue
-		}
-
-		if err := cli.Start(ctx); err != nil {
-			if isMCPAuthError(err) {
-				status.NeedsAuth = true
-				status.Error = fmt.Errorf("authorization required — run login")
-			} else {
-				status.Error = fmt.Errorf("start failed: %w", err)
-			}
-			statuses = append(statuses, status)
-			continue
-		}
-
-		initReq := mcp.InitializeRequest{}
-		initReq.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
-		initReq.Params.ClientInfo = mcp.Implementation{
-			Name:    "little-jack",
-			Version: "1.0.0",
-		}
-
-		if _, err := cli.Initialize(ctx, initReq); err != nil {
-			if isMCPAuthError(err) {
-				status.NeedsAuth = true
-				status.Error = fmt.Errorf("authorization required — run login")
-			} else {
-				status.Error = fmt.Errorf("init failed: %w", err)
-			}
-			statuses = append(statuses, status)
-			continue
-		}
-
-		ts, err := mcpp.GetTools(ctx, &mcpp.Config{Cli: cli})
-		if err != nil {
-			status.Error = fmt.Errorf("fetch tools failed: %w", err)
-			statuses = append(statuses, status)
-			continue
-		}
-
-		statusIndexes[name] = len(statuses)
-		statuses = append(statuses, status)
-		loaded = append(loaded, mcpServerToolSet{serverName: name, tools: ts})
-	}
-
-	canonicalTools, toolCounts, canonicalErrors := canonicalizeMCPTools(ctx, loaded)
-	for _, server := range loaded {
-		status := &statuses[statusIndexes[server.serverName]]
-		if err := canonicalErrors[server.serverName]; err != nil {
-			status.Error = fmt.Errorf("prepare tools failed: %w", err)
-			continue
-		}
-		status.Running = true
-		status.ToolCount = toolCounts[server.serverName]
-	}
-
-	return canonicalTools, statuses
 }
 
 func sortedEnabledMCPServerNames(mcpConfig map[string]*config.MCPServer) []string {
@@ -219,8 +144,12 @@ func canonicalizeMCPTools(
 	ctx context.Context,
 	sets []mcpServerToolSet,
 ) ([]tool.BaseTool, map[string]int, map[string]error) {
+	return canonicalizeMCPWithAliases(ctx, sets, &sync.Map{})
+}
+
+func canonicalizeMCPWithAliases(ctx context.Context, sets []mcpServerToolSet, aliases *sync.Map) ([]tool.BaseTool, map[string]int, map[string]error) {
 	candidates, serverErrors := collectMCPToolCandidates(ctx, sets)
-	disambiguateMCPServerParts(candidates)
+	disambiguateMCPServerParts(candidates, sets)
 	disambiguateMCPToolParts(candidates)
 	sort.Slice(candidates, func(i, j int) bool {
 		return candidates[i].rawIdentity < candidates[j].rawIdentity
@@ -231,18 +160,25 @@ func canonicalizeMCPTools(
 	usedNames := make(map[string]struct{}, len(candidates))
 	for _, candidate := range candidates {
 		canonicalName := uniqueCanonicalMCPToolName(candidate, usedNames)
+		if known, ok := aliases.Load(candidate.rawIdentity); ok {
+			canonicalName = known.(string)
+		}
+		// Never reassign an existing alias while an old agent can still hold it.
+		for {
+			identity := MCPToolIdentity{CanonicalName: canonicalName, ServerName: candidate.serverName, OriginalName: candidate.rawName, DisplayName: candidate.serverName + "." + candidate.rawName}
+			previous, _ := mcpToolIdentities.LoadOrStore(canonicalName, identity)
+			if previous == identity {
+				stable, _ := aliases.LoadOrStore(candidate.rawIdentity, canonicalName)
+				canonicalName = stable.(string)
+				break
+			}
+			canonicalName = uniqueCanonicalMCPToolName(candidate, usedNames)
+		}
 		wrapped, err := wrapCanonicalMCPTool(candidate.endpoint, candidate.info, canonicalName)
 		if err != nil {
 			serverErrors[candidate.serverName] = err
 			continue
 		}
-		identity := MCPToolIdentity{
-			CanonicalName: canonicalName,
-			ServerName:    candidate.serverName,
-			OriginalName:  candidate.rawName,
-			DisplayName:   candidate.serverName + "." + candidate.rawName,
-		}
-		registerMCPToolIdentity(identity)
 		result = append(result, wrapped)
 		toolCounts[candidate.serverName]++
 	}
@@ -337,13 +273,15 @@ func sanitizeMCPToolNamePart(name string) string {
 	return sanitized.String()
 }
 
-func disambiguateMCPServerParts(candidates []*mcpToolCandidate) {
+func disambiguateMCPServerParts(candidates []*mcpToolCandidate, sets []mcpServerToolSet) {
 	identitiesByPart := make(map[string]map[string]struct{})
-	for _, candidate := range candidates {
-		if identitiesByPart[candidate.serverPart] == nil {
-			identitiesByPart[candidate.serverPart] = make(map[string]struct{})
+	// Reserve the namespace even while a colliding peer is still starting.
+	for _, set := range sets {
+		part := sanitizeMCPToolNamePart(set.serverName)
+		if identitiesByPart[part] == nil {
+			identitiesByPart[part] = map[string]struct{}{}
 		}
-		identitiesByPart[candidate.serverPart][candidate.serverName] = struct{}{}
+		identitiesByPart[part][set.serverName] = struct{}{}
 	}
 	for _, candidate := range candidates {
 		if len(identitiesByPart[candidate.serverPart]) > 1 {

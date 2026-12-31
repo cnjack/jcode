@@ -96,8 +96,13 @@ func runDoctorMode() {
 	if len(cfg.MCPServers) == 0 {
 		fmt.Println("      - No MCP servers configured")
 	} else {
-		_, statuses := tools.LoadMCPTools(context.Background(), cfg.MCPServers)
+		mcpCtx, cancel := context.WithCancel(context.Background())
+		_, statuses := tools.LoadMCPTools(mcpCtx, cfg.MCPServers)
+		cancel()
 		for _, st := range statuses {
+			if st.Idle {
+				continue
+			}
 			if st.Running {
 				fmt.Printf("      ✓ %s — running, %d tools\n", st.Name, st.ToolCount)
 			} else {

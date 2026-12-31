@@ -170,6 +170,10 @@ type DockerAlias struct {
 
 // MCPServer represents a configured MCP server connection
 type MCPServer struct {
+	// OnDemand waits for an explicit start from MCP settings.
+	OnDemand bool `json:"on_demand,omitempty"`
+	// Project binds a project-defined transport to its effective directory.
+	Project string            `json:"-"`
 	Type    string            `json:"type,omitempty"`
 	Command string            `json:"command,omitempty"`
 	Args    []string          `json:"args,omitempty"`
@@ -189,10 +193,12 @@ type MCPServer struct {
 }
 
 // MCPOAuthConfig holds OAuth 2.0 settings for an MCP server. Tokens are NOT
-// stored here — they live in ~/.jcode/oauth/<server>.json. ClientID/ClientSecret
+// stored here — they live in ~/.jcode/oauth/<binding>.json. ClientID/ClientSecret
 // are the manual fallback used when the authorization server does not support
 // dynamic client registration (RFC 7591).
 type MCPOAuthConfig struct {
+	// LoginID separates successive authorizations, including on the same endpoint.
+	LoginID string `json:"login_id,omitempty"`
 	// Enabled turns on the OAuth bearer-token flow for this server.
 	Enabled bool `json:"enabled,omitempty"`
 	// ClientID is the OAuth client id. Empty → attempt dynamic registration.

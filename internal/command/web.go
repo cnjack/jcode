@@ -290,29 +290,25 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 	// without a data race on hot-reload. The catalog also carries the config
 	// epoch that its provider-managed transport was connected with.
 	var mcpToolsPtr atomic.Pointer[providerSearchMCPCatalog]
+	registryMCP := tools.NewMCPRegistry(ctx)
+	defer registryMCP.Close()
 	reloadMCPTools := func(servers map[string]*config.MCPServer) ([]tools.MCPStatus, error) {
 		runtimeCfg, err := config.LoadConfig()
 		if err != nil {
-			// Publish a catalog with the credential-bearing provider preset
-			// removed, then return success so the Web server rebuilds every live
-			// task. Returning the load error here would leave old task agents
-			// executable with a policy that can no longer be verified.
-			var current []tool.BaseTool
-			if loaded := mcpToolsPtr.Load(); loaded != nil {
-				current = append(current, loaded.Tools...)
-			}
-			generic, _, identifyErr := splitProviderSearchMCPTools(ctx, current)
-			mcpToolsPtr.Store(newProviderSearchMCPCatalog(nil, generic))
-			config.Logger().Printf("[mcp] fail-closed provider MCP config reload: %v", err)
-			if identifyErr != nil {
-				config.Logger().Printf("[mcp] fail-closed provider tool filter: %v", identifyErr)
-			}
+			// No credential-bearing connection survives an unverifiable policy.
+			registryMCP.Configure(nil)
+			mcpToolsPtr.Store(nil)
+			config.Logger().Printf("[mcp] config reload failed: %v", err)
 			return nil, nil
 		}
 		config.ApplyProjectOverlay(runtimeCfg, pwd)
 		runtimeCfg.MCPServers = servers
-		nt, statuses := tools.LoadMCPTools(ctx, providertools.EffectiveMCPServers(runtimeCfg))
-		mcpToolsPtr.Store(newProviderSearchMCPCatalog(runtimeCfg, nt))
+		effective := providertools.EffectiveMCPServers(runtimeCfg)
+		registryMCP.Configure(effective)
+		nt, statuses := registryMCP.Snapshot()
+		catalog := newProviderSearchMCPCatalog(runtimeCfg, nt)
+		catalog.BoundServers = effective
+		mcpToolsPtr.Store(catalog)
 		return statuses, nil
 	}
 
@@ -619,7 +615,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 		) ([]tool.BaseTool, error) {
 			activeProvider, activeModel := agentCfg.GetProviderModel()
 			return configuredProviderMCPTools(
-				ctx, agentCfg, trec, providerSearchLedger, mcpToolsPtr.Load(),
+				ctx, agentCfg, trec, providerSearchLedger, mcpToolsPtr.Load().forTask(ctx, agentCfg),
 				planMode, webTaskBillableAllowed(
 					session.SessionToolWebSearch, exec != nil, excludeInteractive || headless,
 				),
@@ -959,7 +955,19 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 			if planErr != nil {
 				return web.ToolSearchCounts{}
 			}
-			return toolSearchCounts(plan)
+			counts := toolSearchCounts(plan)
+			counts.PlanMode = planMode
+			counts.MCPNames = make(map[string][]string)
+			for _, candidate := range plan.AllRuntimeTools() {
+				info, err := candidate.Info(ctx)
+				if err != nil || info == nil {
+					continue
+				}
+				if name, ok := tools.MCPServerForTool(info.Name); ok {
+					counts.MCPNames[name] = append(counts.MCPNames[name], info.Name)
+				}
+			}
+			return counts
 		}
 
 		createAgent := func(prov, mod string) (*adk.ChatModelAgent, error) {
@@ -1154,7 +1162,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 		ctx: ctx, port: port, host: host, openBrowser: openBrowser, authToken: authToken,
 		cfg: cfg, pwd: pwd, startupMode: startupMode.String(),
 		providerName: providerName, modelName: modelName, registry: registry,
-		skillLoader: skillLoader, flowLoader: flowLoader, reloadMCP: reloadMCPTools,
+		skillLoader: skillLoader, flowLoader: flowLoader, reloadMCP: reloadMCPTools, mcpRegistry: registryMCP,
 		wechatClient: wechatClient, bleProxy: bleProxy, tracer: langfuseTracer,
 		needsSetup: needsSetup, automations: autoStore, browserManager: browserMgr,
 		computerManager: computerMgr, artifactService: artifactService, buildTask: buildWebTask,
@@ -1197,6 +1205,7 @@ type webServerRuntime struct {
 	registry        *internalmodel.ModelRegistry
 	skillLoader     *skills.Loader
 	flowLoader      *flow.Loader
+	mcpRegistry     *tools.MCPRegistry
 	reloadMCP       func(map[string]*config.MCPServer) ([]tools.MCPStatus, error)
 	wechatClient    *weixin.Client
 	bleProxy        *ble.Proxy
@@ -1279,6 +1288,7 @@ func startWebServer(runtime webServerRuntime) error {
 		SkillLoader:        runtime.skillLoader,
 		FlowLoader:         runtime.flowLoader,
 		ReloadMCP:          runtime.reloadMCP,
+		MCPRegistry:        runtime.mcpRegistry,
 		WechatClient:       runtime.wechatClient,
 		WebHandler:         bootEC.Handler,
 		EventHandler:       bootEC.EventHandler,
@@ -1311,6 +1321,9 @@ func startWebServer(runtime webServerRuntime) error {
 	if runtime.automations != nil {
 		sched := automation.NewScheduler(runtime.automations, srv.AutomationRunner())
 		go sched.Run(runtime.ctx)
+	}
+	if runtime.mcpRegistry != nil {
+		go srv.WatchMCP(runtime.ctx)
 	}
 	if len(providertools.EffectiveMCPServers(runtime.cfg)) > 0 {
 		srv.ReloadMCPInBackground()

@@ -84,7 +84,8 @@ type interactiveState struct {
 	rawMCPTools          []tool.BaseTool
 	rawMCPConfigEpoch    string
 	mcpTools             []tool.BaseTool
-	mcpReloadMu          sync.Mutex
+	mcpRegistry          *tools.MCPRegistry
+	mcpAuthorized        chan string
 	modeSwitchMu         sync.Mutex
 	agentTokenUsage      *internalmodel.TokenUsage
 
@@ -447,7 +448,7 @@ func mcpStatusItems(internalStatuses []tools.MCPStatus) []tui.MCPStatusItem {
 		}
 		items = append(items, tui.MCPStatusItem{
 			Name: st.Name, ToolCount: st.ToolCount, Running: st.Running,
-			ErrMsg: errMsg, NeedsAuth: st.NeedsAuth,
+			ErrMsg: errMsg, NeedsAuth: st.NeedsAuth, Idle: st.Idle, Connecting: st.Connecting,
 		})
 	}
 	return items
@@ -509,8 +510,7 @@ func (s *interactiveState) failClosedAgentRebuild(scope string, err error) {
 // tool set in place, and pushes a fresh status to the TUI. Used after an
 // OAuth login or MCP config change so tools become usable without a restart.
 func (s *interactiveState) reloadMCP() {
-	s.mcpReloadMu.Lock()
-	defer s.mcpReloadMu.Unlock()
+	// Only the event loop swaps agents, between active turns.
 	latest, err := config.LoadConfig()
 	if err != nil {
 		config.Logger().Printf("[mcp] reload: config load failed: %v", err)
@@ -540,7 +540,8 @@ func (s *interactiveState) reloadMCP() {
 	}
 	config.ApplyProjectOverlay(latest, s.pwd)
 	s.cfg = latest
-	rawMCPTools, statuses := tools.LoadMCPTools(s.ctx, providertools.EffectiveMCPServers(latest))
+	s.mcpRegistry.Configure(providertools.EffectiveMCPServers(latest))
+	rawMCPTools, statuses := s.mcpRegistry.Snapshot()
 	rawCatalog := newProviderSearchMCPCatalog(latest, rawMCPTools)
 	s.rawMCPTools = rawCatalog.Tools
 	s.rawMCPConfigEpoch = rawCatalog.ConfigEpoch
@@ -1292,6 +1293,17 @@ func (s *interactiveState) runEventLoop(initialHistory []adk.Message, initialRes
 
 		case name := <-mcpLoginCh:
 			s.handleMCPLogin(name)
+		case name := <-s.mcpAuthorized:
+			s.reloadMCP()
+			if srv := s.cfg.MCPServers[name]; srv != nil && srv.OnDemand {
+				_ = s.mcpRegistry.Refresh(name)
+			}
+		case name := <-tui.GetMCPRefreshChannel():
+			if err := s.mcpRegistry.Refresh(name); err != nil {
+				s.p.Send(tui.MCPNoticeMsg{Text: err.Error()})
+			}
+		case <-s.mcpRegistry.Changes():
+			s.reloadMCP()
 
 		}
 	}
@@ -1301,11 +1313,13 @@ func (s *interactiveState) runEventLoop(initialHistory []adk.Message, initialRes
 // the event loop is not blocked while the user completes the browser flow. On
 // success it persists config and hot-reloads MCP tools.
 func (s *interactiveState) handleMCPLogin(name string) {
-	srv := s.cfg.MCPServers[name]
-	if srv == nil {
-		s.p.Send(tui.MCPNoticeMsg{Text: "server not found: " + name})
+	// Never save a merged project overlay to the user configuration.
+	latest, err := config.LoadConfig()
+	if err != nil || !s.cfg.MCPServers[name].SameConnection(latest.MCPServers[name]) {
+		s.p.Send(tui.MCPNoticeMsg{Text: "Select an unchanged, enabled global server to log in: " + name})
 		return
 	}
+	srv := latest.MCPServers[name]
 	if srv.URL == "" || (srv.Type != "http" && srv.Type != "sse") {
 		s.p.Send(tui.MCPNoticeMsg{Text: "OAuth login only applies to http/sse servers"})
 		return
@@ -1326,11 +1340,16 @@ func (s *interactiveState) handleMCPLogin(name string) {
 			s.p.Send(tui.MCPNoticeMsg{Text: "login failed: " + err.Error()})
 			return
 		}
-		if err := config.SaveConfig(s.cfg); err != nil {
-			config.Logger().Printf("[mcp] save config after login: %v", err)
+		if err := config.SaveConfig(latest); err != nil {
+			_ = tools.DeleteMCPOAuthToken(tools.MCPAuthBinding(name, srv))
+			s.p.Send(tui.MCPNoticeMsg{Text: "Settings changed or could not be saved. Please log in again."})
+			return
 		}
 		s.p.Send(tui.MCPNoticeMsg{Text: name + " authorized — reloading tools"})
-		s.reloadMCP()
+		select {
+		case <-s.ctx.Done():
+		case s.mcpAuthorized <- name:
+		}
 	}()
 }
 
@@ -1461,14 +1480,14 @@ func RunInteractive(prompt, resumeUUID, agentName string, unsafe bool) error {
 		defer func() { _ = computerMgr.Close() }()
 	}
 
-	var rawMCPTools []tool.BaseTool
-	var mcpStatuses []tui.MCPStatusItem
-	effectiveMCPServers := providertools.EffectiveMCPServers(cfg)
-	if len(effectiveMCPServers) > 0 {
-		var internalStatuses []tools.MCPStatus
-		rawMCPTools, internalStatuses = tools.LoadMCPTools(ctx, effectiveMCPServers)
-		mcpStatuses = mcpStatusItems(internalStatuses)
+	mcpRegistry := tools.NewMCPRegistry(ctx)
+	defer mcpRegistry.Close()
+	mcpRegistry.Configure(providertools.EffectiveMCPServers(cfg))
+	rawMCPTools, internalStatuses := mcpRegistry.Snapshot()
+	if hasPrompt {
+		rawMCPTools, internalStatuses = mcpRegistry.Wait()
 	}
+	mcpStatuses := mcpStatusItems(internalStatuses)
 	rawMCPCatalog := newProviderSearchMCPCatalog(cfg, rawMCPTools)
 
 	planStore := tools.NewPlanStore()
@@ -1530,23 +1549,24 @@ func RunInteractive(prompt, resumeUUID, agentName string, unsafe bool) error {
 	}
 
 	st := &interactiveState{
-		ctx:                  ctx,
-		cancelFunc:           cancelFunc,
-		cfg:                  cfg,
-		chatModel:            chatModel,
-		env:                  env,
-		bgManager:            bgManager,
-		planStore:            planStore,
-		systemPrompt:         systemPrompt,
-		agentMode:            tui.ModeNormal,
-		envInfo:              envInfo,
-		pwd:                  pwd,
-		platform:             platform,
-		registry:             registry,
-		skillLoader:          skillLoader,
-		flowLoader:           flowLoader,
-		askUserDeps:          askUserDeps,
-		rawMCPTools:          rawMCPCatalog.Tools,
+		ctx:          ctx,
+		cancelFunc:   cancelFunc,
+		cfg:          cfg,
+		chatModel:    chatModel,
+		env:          env,
+		bgManager:    bgManager,
+		planStore:    planStore,
+		systemPrompt: systemPrompt,
+		agentMode:    tui.ModeNormal,
+		envInfo:      envInfo,
+		pwd:          pwd,
+		platform:     platform,
+		registry:     registry,
+		skillLoader:  skillLoader,
+		flowLoader:   flowLoader,
+		askUserDeps:  askUserDeps,
+		rawMCPTools:  rawMCPCatalog.Tools,
+		mcpRegistry:  mcpRegistry, mcpAuthorized: make(chan string, 1),
 		rawMCPConfigEpoch:    rawMCPCatalog.ConfigEpoch,
 		mcpTools:             mcpTools,
 		rec:                  rec,

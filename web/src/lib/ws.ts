@@ -78,6 +78,7 @@ export interface WSHandlers {
   onGoalUpdate?: (data: import('jcode-ui-core').Goal | null) => void
   onApprovalRequest?: (data: import('./types').ApprovalRequestData) => void
   onAskUserRequest?: (data: import('./types').AskUserRequestData) => void
+  onMCPChanged?: () => void
   onSessionReset?: (data: { session_id: string }) => void
   onModelChanged?: (data: { provider: string; model: string }) => void
   onAgentChanged?: (data: { agent: string }) => void
@@ -329,6 +330,7 @@ export function dispatchWSHandler(handlers: WSHandlers, type: string, data: unkn
     case 'goal_update': handlers.onGoalUpdate?.(d); break
     case 'approval_request': handlers.onApprovalRequest?.(d); break
     case 'ask_user_request': handlers.onAskUserRequest?.(d); break
+    case 'mcp_changed': handlers.onMCPChanged?.(); break
     case 'session_reset': handlers.onSessionReset?.(d); break
     case 'model_changed': handlers.onModelChanged?.(d); break
     case 'agent_changed': handlers.onAgentChanged?.(d); break
