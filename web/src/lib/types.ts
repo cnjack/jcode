@@ -40,6 +40,7 @@ export interface SessionItem {
 }
 
 export interface SessionEntry {
+  receipt?: { key: string }
   type: string
   uuid?: string
   project?: string

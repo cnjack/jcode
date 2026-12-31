@@ -66,6 +66,7 @@ type Server struct {
 	// authToken, when requireAuth is set, must be presented as a bearer token on
 	// every non-exempt request (see authMiddleware in auth.go). requireAuth is
 	// enabled when the server binds to a non-loopback host.
+	deliveryMu  sync.Mutex
 	authToken   string
 	requireAuth bool
 
@@ -464,6 +465,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("POST /api/auth/verify", s.handleAuthVerify)
 	mux.HandleFunc("GET /api/ws", s.handleWebSocket)
 	mux.HandleFunc("POST /api/chat", s.handleChat)
+	mux.HandleFunc("GET /api/chat/delivery", s.handleDeliveryScope)
+	mux.HandleFunc("GET /api/chat/receipt", s.handleMessageReceipt)
 	mux.HandleFunc("POST /api/stop", s.handleStop)
 	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	mux.HandleFunc("GET /api/sessions/{id}", s.handleGetSession)

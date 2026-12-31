@@ -43,6 +43,8 @@ import {
   startNewChat,
   startFreshChat,
 } from './app/store'
+import { outbox } from './app/outbox'
+import { loadSession, loadSessions, loadTasks } from './app/store'
 import { bridgeWS } from './app/wsBridge'
 import { useChatRuntime } from './app/runtime'
 import { selectShowSessionChrome } from './app/selectors'
@@ -244,6 +246,47 @@ export default function App() {
       unlisten?.()
     }
   }, [dispatch, openFreshTask])
+
+  useEffect(() => {
+    if (bootPending || needsAuth || needsSetup) return
+    outbox.onAccepted = (sid, item, content, live, key) => {
+      // HTTP, WebSocket and journal replay share one opaque row identity.
+      const state = store_getState()
+      if (state.session.currentSessionId === sid) {
+        if (live) {
+          dispatch(chatActions.addMessage({ id: key, role: 'user', content, images: item.images }))
+        } else if (!state.chat.timeline.some(m => m.kind === 'message' && m.data.id === key)) {
+          // Both the echo and POST response may have been lost. Recover
+          // ordering, uploaded paths and any reply from the actual journal.
+          // A rewound receipt tombstone must not recreate deleted content.
+          void dispatch(loadSession({ uuid: sid, background: true }))
+        }
+      }
+      void dispatch(loadSessions())
+      void dispatch(loadTasks())
+    }
+    const connect = () => {
+      if (outbox.getSnapshot().scope) return outbox.reconnect()
+      void outbox.start().catch(() => {
+        // The editor retains input if persistence is unavailable.
+      })
+    }
+    const changed = (e: StorageEvent) => {
+      if (e.key === 'jcode_web_token' || e.key === null) {
+        outbox.stop()
+        dispatch(uiActions.setNeedsAuth(true))
+      }
+    }
+    connect()
+    window.addEventListener('online', connect)
+    window.addEventListener('storage', changed)
+    return () => {
+      window.removeEventListener('online', connect)
+      window.removeEventListener('storage', changed)
+      outbox.onAccepted = undefined
+      outbox.stop()
+    }
+  }, [bootPending, dispatch, needsAuth, needsSetup])
 
   // WS bridge: connect once. The handlers read fresh state via getState, so a
   // single client + handler set stays correct across session/view changes.

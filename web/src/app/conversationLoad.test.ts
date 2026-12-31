@@ -15,13 +15,12 @@ import {
   startScratchChat,
   store,
 } from './store'
+import { outbox } from './outbox'
 import { createWSHandlers } from './wsBridge'
 
 beforeEach(async () => {
   await store.dispatch(cancelConversationLoad())
   store.dispatch(chatActions.clearChat())
-  store.dispatch(chatActions.dropSessionQueue('session-agent-done-cancel'))
-  store.dispatch(chatActions.dropSessionQueue('session-agent-done-commit'))
   store.dispatch(sessionActions.setCurrentSession(''))
   store.dispatch(sessionActions.setProjectPath(''))
   store.dispatch(sessionActions.setWorkspaceKind('project'))
@@ -615,7 +614,7 @@ describe('conversation loading state', () => {
     ]))
   })
 
-  it('drains a pending target queue once even when navigation is cancelled', async () => {
+  it('waits for the original task to become idle even when navigation is cancelled', async () => {
     mockFollowUpAPIs()
     const targetId = 'session-agent-done-cancel'
     const prepared = deferred<SessionActivationResponse>()
@@ -625,22 +624,19 @@ describe('conversation loading state', () => {
 
     const opening = store.dispatch(openConversation({ uuid: targetId, project: '/pending' }))
     await vi.waitFor(() => expect(store.getState().conversationLoad.historyStatus).toBe('ready'))
-    store.dispatch(chatActions.enqueueMessage({
-      sessionId: targetId,
-      message: { id: 'queued-cancel', text: 'send despite cancel' },
-    }))
+    const wake = vi.spyOn(outbox, 'wake')
     const handlers = createWSHandlers(() => store.getState(), store.dispatch)
     handlers.onPendingTaskEvent?.({
       type: 'agent_done', taskId: targetId, data: { task_id: targetId },
     })
 
-    await vi.waitFor(() => expect(chat).toHaveBeenCalledTimes(1))
-    expect(store.getState().chat.queuedBySession[targetId]).toBeUndefined()
+    expect(wake).not.toHaveBeenCalled()
     await store.dispatch(cancelConversationLoad())
     prepared.resolve(activation(targetId, '/pending', false))
     await opening
-
-    expect(chat).toHaveBeenCalledTimes(1)
+    handlers.onTaskStatus?.(targetId, false)
+    expect(wake).toHaveBeenCalledExactlyOnceWith(targetId)
+    expect(chat).not.toHaveBeenCalled()
   })
 
   it('does not drain a second queued turn when buffered agent_done commits', async () => {
@@ -655,26 +651,16 @@ describe('conversation loading state', () => {
 
     const opening = store.dispatch(openConversation({ uuid: targetId, project: '/pending' }))
     await vi.waitFor(() => expect(store.getState().conversationLoad.historyStatus).toBe('ready'))
-    store.dispatch(chatActions.enqueueMessage({
-      sessionId: targetId,
-      message: { id: 'queued-first', text: 'first queued turn' },
-    }))
-    store.dispatch(chatActions.enqueueMessage({
-      sessionId: targetId,
-      message: { id: 'queued-second', text: 'second queued turn' },
-    }))
+    const wake = vi.spyOn(outbox, 'wake')
     const handlers = createWSHandlers(() => store.getState(), store.dispatch)
     handlers.onPendingTaskEvent?.({
       type: 'agent_done', taskId: targetId, data: { task_id: targetId },
     })
 
-    await vi.waitFor(() => expect(chat).toHaveBeenCalledTimes(1))
+    handlers.onTaskStatus?.(targetId, false)
     prepared.resolve(activation(targetId, '/pending', false))
     await opening
-
-    expect(chat).toHaveBeenCalledTimes(1)
-    expect(store.getState().chat.queuedBySession[targetId]).toEqual([
-      { id: 'queued-second', text: 'second queued turn' },
-    ])
+    expect(wake).toHaveBeenCalledExactlyOnceWith(targetId)
+    expect(chat).not.toHaveBeenCalled()
   })
 })

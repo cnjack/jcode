@@ -269,14 +269,21 @@ export const api = {
     requestVoid(`/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/open`, 'POST'),
   revealArtifact: (taskId: string, artifactId: string) =>
     requestVoid(`/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/reveal`, 'POST'),
-  chat: (message: string, mode?: AgentMode, sessionId?: string, images?: ChatImage[]) =>
-    request<{ status: string; session_id: string }>('/api/chat', {
+  deliveryScope: () => request<{ scope: string }>('/api/chat/delivery', { cache: 'no-store' }),
+  receipt: (sessionId: string, id: string) =>
+    request<{ scope: string; receipt_key?: string; status: 'missing' | 'received'; ready: boolean; steered: boolean }>(
+      '/api/chat/receipt?' + new URLSearchParams({ session_id: sessionId, message_id: id }), { cache: 'no-store' },
+    ),
+  chat: (message: string, mode?: AgentMode, sessionId?: string, images?: ChatImage[],
+    delivery?: { scope: string; message_id: string; steer?: boolean; files?: string[] }) =>
+    request<{ status: string; session_id: string; steered?: boolean }>('/api/chat', {
       method: 'POST',
       body: JSON.stringify({
         message,
         mode,
         session_id: sessionId || undefined,
         images: images && images.length > 0 ? images : undefined,
+        ...delivery,
       }),
     }),
   approval: (id: string, approved: boolean, approveAll = false, taskId?: string) =>

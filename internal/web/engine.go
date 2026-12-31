@@ -60,6 +60,7 @@ type Engine struct {
 	// transitions set it while holding Server.tasksMu -> Server.mu; readers use
 	// the atomic fast-path after resolving an engine pointer.
 	retired atomic.Bool
+	deleted atomic.Bool // reject delayed durable sends after deleting the active transcript
 	// teardownOnce makes resource release idempotent across shutdown, failed
 	// publication, and concurrent cleanup paths.
 	teardownOnce sync.Once
@@ -83,6 +84,7 @@ type Engine struct {
 	history       []adk.Message
 	running       atomic.Bool // per-task busy flag (was the global Server.running gate)
 	runCancel     context.CancelFunc
+	turnInbox     *runner.TurnInbox
 	// runGen is bumped (under emu) each time a run installs its runCancel. A run
 	// goroutine captures its generation at start and only tears down (clears
 	// runCancel, releases running, broadcasts idle) if it is still current — so a

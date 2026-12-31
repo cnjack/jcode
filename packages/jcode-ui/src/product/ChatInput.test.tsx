@@ -768,3 +768,97 @@ describe('file attachments', () => {
     expect(textarea(view.container).value).toBe('')
   })
 })
+
+describe('durable composer handoff', () => {
+  it('keeps the exact editor text and attachment if local persistence fails', async () => {
+    const submit = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    const host = makeHost({
+      delivery: { scope: 'principal-a', submit, queue: null, hasNext: false, saveDraftLabel: 'Draft' },
+    })
+    const { container, runtime } = renderComposer(host)
+    const input = textarea(container)
+    fireEvent.change(input, { target: { value: 'do this' } })
+    const file = new File(['test'], 'notes.txt')
+    fireEvent.drop(container.querySelector('.jcode-product-composer')!, {
+      dataTransfer: { types: ['Files'], files: [file] },
+    })
+    fireEvent.click(screen.getByLabelText('Send'))
+    await waitFor(() => expect(input.disabled).toBe(false))
+    expect(input.value).toBe('do this')
+    expect(container.querySelector('.jcode-pending-attachments')?.getAttribute('data-count')).toBe('1')
+    fireEvent.click(screen.getByLabelText('Send'))
+    await waitFor(() => expect(input.value).toBe(''))
+    expect(submit).toHaveBeenCalledTimes(2)
+    expect(submit).toHaveBeenLastCalledWith('s1', expect.objectContaining({
+      text: 'do this', files: [expect.objectContaining({ file })],
+    }), false)
+    expect((runtime as ReturnType<typeof createMockRuntime>).calls.some(c => c.action === 'sendMessage')).toBe(false)
+  })
+
+  it('isolates the same conversation across account changes and never resurrects sent text', async () => {
+    const delivery = { scope: 'a', submit: vi.fn().mockResolvedValue(true), queue: null, hasNext: false, saveDraftLabel: 'Draft' }
+    const host = makeHost({ delivery })
+    const view = renderComposer(host)
+    const switchScope = (scope: string) => view.rerender(
+      <RuntimeProvider runtime={view.runtime}><ChatInput host={{ ...host, delivery: { ...delivery, scope } }} /></RuntimeProvider>,
+    )
+    const input = textarea(view.container)
+    fireEvent.change(input, { target: { value: 'do not leak' } })
+    switchScope('b')
+    expect(input.value).toBe('')
+    switchScope('a')
+    expect(input.value).toBe('do not leak')
+    fireEvent.click(screen.getByLabelText('Send'))
+    await waitFor(() => expect(input.value).toBe(''))
+    view.unmount()
+    expect(textarea(renderComposer(host).container).value).toBe('')
+  })
+})
+
+describe('delivery snapshots', () => {
+  it('awaits local persistence for non-goal slash commands even when Goal is armed', async () => {
+    const submit = vi.fn().mockResolvedValue(false)
+    const host = makeHost({ goalArmed: true, delivery: { scope: 'a', submit, queue: null, hasNext: false, saveDraftLabel: 'Draft' } })
+    const { container } = renderComposer(host)
+    const input = textarea(container)
+    fireEvent.change(input, { target: { value: '/review file' } })
+    fireEvent.click(screen.getByLabelText('Send'))
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce())
+    expect(input.value).toBe('/review file')
+  })
+
+  it('does not erase a later draft when an older submission settles after navigation', async () => {
+    const task = deferred<boolean>()
+    const delivery = { scope: 'a', submit: () => task.promise, queue: null, hasNext: false, saveDraftLabel: 'Draft' }
+    const host = makeHost({ delivery })
+    const view = renderComposer(host)
+    const go = (sessionId: string) => view.rerender(
+      <RuntimeProvider runtime={view.runtime}><ChatInput host={{ ...host, sessionId }} /></RuntimeProvider>,
+    )
+    const input = textarea(view.container)
+    fireEvent.change(input, { target: { value: 'sent' } })
+    fireEvent.click(screen.getByLabelText('Send'))
+    go('s2')
+    go('s1')
+    fireEvent.change(input, { target: { value: 'replacement' } })
+    go('s2')
+    await act(async () => task.resolve(true))
+    go('s1')
+    expect(input.value).toBe('replacement')
+  })
+
+  it('keeps the image whose read finishes during an outstanding submit', async () => {
+    const task = deferred<boolean>()
+    const delivery = { scope: 'a', submit: () => task.promise, queue: null, hasNext: false, saveDraftLabel: 'Draft' }
+    const { container } = renderComposer(makeHost({ delivery }))
+    const input = textarea(container)
+    fireEvent.change(input, { target: { value: 'text' } })
+    const file = new File(['image'], 'one.png', { type: 'image/png' })
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } })
+    fireEvent.click(screen.getByLabelText('Send'))
+    await waitFor(() => expect(container.querySelector('.jcode-attachment-list')?.getAttribute('data-count')).toBe('1'))
+    await act(async () => task.resolve(true))
+    expect(input.value).toBe('')
+    expect(container.querySelector('.jcode-attachment-list')?.getAttribute('data-count')).toBe('1')
+  })
+})

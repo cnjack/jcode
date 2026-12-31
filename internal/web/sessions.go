@@ -418,6 +418,9 @@ func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
 	// Resolve the owning project across all projects while activation/run claims
 	// remain blocked; otherwise a concurrent first message could resurrect it.
 	_, deleteErr := session.DeleteSessionByUUID(id)
+	if deleteErr == nil && eng != nil {
+		eng.deleted.Store(true)
+	}
 	s.mu.Unlock()
 	s.tasksMu.Unlock()
 	s.taskCreateMu.Unlock()

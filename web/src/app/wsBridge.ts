@@ -7,6 +7,7 @@
  * dispatches the matching action for each event type.
  */
 
+import { outbox } from './outbox'
 import { dispatchWSHandler, type WSClient, type WSHandlers } from '../lib/ws'
 import type { AppDispatch, RootState } from './store'
 import {
@@ -15,7 +16,6 @@ import {
   remoteConnectionActions,
   modelRetryActions,
   modelActions,
-  sendMessage,
   loadTasks,
   loadSessions,
   loadSession,
@@ -74,22 +74,12 @@ export function createWSHandlers(
       : undefined))
   }
 
-  const applyAgentDoneBackgroundEffects = (taskId: string | undefined, background: boolean) => {
+  const applyAgentDoneBackgroundEffects = (taskId: string | undefined) => {
     // These effects belong to the completed task even when its foreground
     // transcript is still pending or the user later cancels navigation.
     if (taskId) dispatch(modelRetryActions.clearWaiting(taskId))
     void dispatch(loadTasks() as never)
     void dispatch(loadSessions() as never)
-    const queued = taskId ? getState().chat.queuedBySession[taskId] : undefined
-    if (!taskId || !queued || queued.length === 0) return
-    const next = queued[0]
-    dispatch(chatActions.shiftQueued(taskId))
-    void dispatch(sendMessage({
-      text: next.text,
-      images: next.images,
-      sessionId: taskId,
-      background,
-    }) as never)
   }
 
   const refreshMissingLifecycleHost = (
@@ -143,7 +133,7 @@ export function createWSHandlers(
         // Drain metadata/type-ahead now so Cancel cannot discard task-owned
         // side effects. Buffer only the foreground timeline completion; using
         // dispatchWSHandler here would drain the queue a second time on commit.
-        applyAgentDoneBackgroundEffects(event.taskId, true)
+        applyAgentDoneBackgroundEffects(event.taskId)
         bufferPendingConversationEvent(load.requestId, event.taskId, () => {
           applyForegroundAgentDone(data, event.taskId)
         })
@@ -153,7 +143,10 @@ export function createWSHandlers(
         dispatchWSHandler(handlers, event.type, event.data)
       })
     },
-    onConnectionChange: (connected) => dispatch(sessionActions.setWsConnected(connected)),
+    onConnectionChange: (connected) => {
+      dispatch(sessionActions.setWsConnected(connected))
+      if (connected) outbox.reconnect()
+    },
     onAgentStart: () => dispatch(chatActions.setRunning(true)),
     onAgentText: (d) => dispatch(chatActions.appendAgentText(d.text)),
     onToolCall: (d) => {
@@ -245,7 +238,7 @@ export function createWSHandlers(
         applyForegroundAgentDone(d, taskId || activeId)
       }
       const key = taskId || activeId
-      applyAgentDoneBackgroundEffects(key, !isForeground)
+      applyAgentDoneBackgroundEffects(key)
     },
     onTodoUpdate: () => {
       const taskID = getState().session.currentSessionId
@@ -314,11 +307,15 @@ export function createWSHandlers(
         detail: d.detail,
       })),
     onUserMessage: (d) => {
-      // Local Web/Desktop sends are inserted optimistically by sendMessage.
-      // The backend still emits them for the durable Cloud relay, tagged as a
-      // local echo; replaying that frame here would show the turn twice.
       if (d.local_echo) return
-      dispatch(chatActions.addMessage({ role: 'user', content: d.content, source: d.source }))
+      const sid = getState().session.currentSessionId
+      const images = d.message_id
+        ? outbox.getSnapshot().queues.get(sid)?.items.find(m => m.id === d.message_id)?.images
+        : undefined
+      dispatch(chatActions.addMessage({
+        ...(d.message_id ? { id: d.receipt_key || d.message_id } : {}),
+        role: 'user', content: d.content, source: d.source, images,
+      }))
       dispatch(chatActions.setRunning(true))
     },
     onRemoteConnectionStatus: (d) => {
@@ -329,6 +326,9 @@ export function createWSHandlers(
     },
     onTaskStatus: (taskId, running, project, updatedAt) => {
       dispatch(sessionActions.setTaskRunning({ taskId, running }))
+      // agent_done can precede the end of notifications. Only a released
+      // engine or a reconciled receipt can advance the original queue.
+      if (!running) outbox.wake(taskId)
       // A status flip means real activity (a turn started/ended) — the server
       // bumps the project-level timestamp in the same write and sends both the
       // project path and its exact timestamp, so mirror them with the SERVER's

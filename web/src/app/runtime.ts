@@ -11,6 +11,7 @@
 import { useMemo } from 'react'
 import { createExternalStoreRuntime } from 'jcode-ui-core/runtime'
 import type { ChatRuntime } from 'jcode-ui-core/runtime'
+import { outbox } from './outbox'
 import { store } from './store'
 import type { RootState } from './store'
 import {
@@ -20,7 +21,6 @@ import {
   resolveApprovalOption,
   submitAskUser,
   editMessage,
-  chatActions,
 } from './store'
 import type { ChatImage, AskUserAnswer, QueuedMessage } from 'jcode-ui-core'
 
@@ -44,19 +44,17 @@ export function useChatRuntime(): ChatRuntime {
         tokenSnapshot: s.chat.tokenSnapshot,
         goal: s.chat.goal,
         todos: s.chat.todos,
-        // The composer shows only the FOREGROUND session's type-ahead queue;
-        // other sessions' stashes stay in the store until their agentDone.
-        queued: s.chat.queuedBySession[s.session.currentSessionId] ?? EMPTY_QUEUE,
+        // The product host renders the durable queue with attachment actions.
+        queued: EMPTY_QUEUE,
       }),
       actions: {
         sendMessage: (text, images) => store.dispatch(sendMessage({ text, images: images as ChatImage[] | undefined })),
-        enqueueMessage: (text, images) =>
-          store.dispatch(chatActions.enqueueMessage({
-            sessionId: store.getState().session.currentSessionId,
-            message: { id: `q_${Date.now()}`, text, images: images as ChatImage[] | undefined },
-          })),
-        removeQueuedMessage: (id) =>
-          store.dispatch(chatActions.removeQueued({ sessionId: store.getState().session.currentSessionId, id })),
+        enqueueMessage: (text, images) => {
+          void outbox.enqueue(store.getState().session.currentSessionId, { text, images })
+        },
+        removeQueuedMessage: (id) => {
+          void outbox.change(store.getState().session.currentSessionId, id, 'remove')
+        },
         stop: () => store.dispatch(stopAgent()),
         resolveApproval: (id, approved, approveAll) =>
           store.dispatch(resolveApproval({ id, approved, approveAll })),

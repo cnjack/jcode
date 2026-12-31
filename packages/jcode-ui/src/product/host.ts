@@ -18,7 +18,8 @@
  *     `goalArmed` flag via `setGoalArmed`.
  */
 
-import type { Goal } from 'jcode-ui-core'
+import type { ReactNode } from 'react'
+import type { Goal, ChatImage } from 'jcode-ui-core'
 import type {
   AgentMode,
   BrowseResult,
@@ -52,6 +53,20 @@ export interface UploadedFile {
 }
 
 export interface ProductComposerHost {
+  /** Optional durable handoff for hosts that support receipts. Returning
+   * false leaves the editor and all attachments intact. */
+  delivery?: {
+    scope: string
+    queue: ReactNode
+    saveDraftLabel: string
+    hasNext: boolean
+    submit: (sessionId: string, input: {
+      text: string
+      images?: ChatImage[]
+      files?: { name: string; file?: File; path?: string }[]
+    }, draft: boolean) => Promise<boolean>
+  }
+
   // ── Model catalog state ───────────────────────────────────────────────────
   providerName: string
   modelName: string

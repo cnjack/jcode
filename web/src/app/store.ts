@@ -12,6 +12,7 @@
  * a select() that projects to RuntimeState (see app/runtime.ts).
  */
 
+import { outbox } from './outbox'
 import { configureStore, createSlice, createAsyncThunk } from '@reduxjs/toolkit'
 import type {
   ArtifactRef,
@@ -22,7 +23,6 @@ import type {
   TokenSnapshot,
   Goal,
   TodoItem,
-  QueuedMessage,
   AskUserQuestion,
   AskUserAnswer,
 } from 'jcode-ui-core'
@@ -92,7 +92,7 @@ export function replayTimeline(entries: SessionEntry[], sessionRunning: boolean)
         },
       })
     } else if (e.type === 'user' && (e.content || (e.images && e.images.length > 0))) {
-      timeline.push({ kind: 'message', seq: nextSeq(), data: { id: genId('msg'), role: 'user', content: e.content || '', timestamp: ts(e.timestamp), images: e.images } })
+      timeline.push({ kind: 'message', seq: nextSeq(), data: { id: e.receipt?.key || genId('msg'), role: 'user', content: e.content || '', timestamp: ts(e.timestamp), images: e.images } })
     } else if (e.type === 'assistant' && e.content) {
       timeline.push({ kind: 'message', seq: nextSeq(), data: { id: genId('asst'), role: 'assistant', content: e.content, timestamp: ts(e.timestamp) } })
     } else if (e.type === 'agent_change') {
@@ -531,10 +531,6 @@ interface ChatState {
   goal: Goal | null
   goalArmed: boolean
   todos: TodoItem[]
-  /** Type-ahead queues keyed by session id — a message queued while an agent
-   *  runs belongs to THAT conversation and must survive switching away and
-   *  back (previously a single global list wiped by clearChat on switch). */
-  queuedBySession: Record<string, QueuedMessage[]>
   slashCommands: SlashCommandInfo[]
 }
 
@@ -546,7 +542,6 @@ const initialChat: ChatState = {
   goal: null,
   goalArmed: false,
   todos: [],
-  queuedBySession: {},
   slashCommands: [],
 }
 
@@ -565,8 +560,6 @@ const chatSlice = createSlice({
       s.goal = null
       s.goalArmed = false
       s.todos = []
-      // NOTE: queuedBySession is deliberately NOT cleared here — clearChat runs
-      // on every session switch, and stashed type-ahead queues must survive.
       streamingText = ''
       streamingMsgId = ''
     },
@@ -578,8 +571,9 @@ const chatSlice = createSlice({
     },
     addMessage(
       s,
-      a: { payload: { role: Message['role']; content: string; source?: string; images?: Message['images']; level?: Message['level']; detail?: string; durationMs?: number } },
+      a: { payload: { id?: string; role: Message['role']; content: string; source?: string; images?: Message['images']; level?: Message['level']; detail?: string; durationMs?: number } },
     ) {
+      if (a.payload.id && s.timeline.some(item => item.kind === 'message' && item.data.id === a.payload.id)) return
       const msg: Message = {
         id: genId('msg'),
         timestamp: Date.now(),
@@ -898,28 +892,6 @@ const chatSlice = createSlice({
     },
     setTodos(s, a: { payload: TodoItem[] }) {
       s.todos = a.payload
-    },
-    enqueueMessage(s, a: { payload: { sessionId: string; message: QueuedMessage } }) {
-      ;(s.queuedBySession[a.payload.sessionId] ??= []).push(a.payload.message)
-    },
-    removeQueued(s, a: { payload: { sessionId: string; id: string } }) {
-      const q = s.queuedBySession[a.payload.sessionId]
-      if (!q) return
-      const next = q.filter((m) => m.id !== a.payload.id)
-      if (next.length > 0) s.queuedBySession[a.payload.sessionId] = next
-      else delete s.queuedBySession[a.payload.sessionId]
-    },
-    shiftQueued(s, a: { payload: string }) {
-      // Pops the first queued message of the given session — the WS bridge
-      // resends it on that session's agentDone.
-      const q = s.queuedBySession[a.payload]
-      if (!q) return
-      q.shift()
-      if (q.length === 0) delete s.queuedBySession[a.payload]
-    },
-    dropSessionQueue(s, a: { payload: string }) {
-      // Session was deleted — its stash can never drain again.
-      delete s.queuedBySession[a.payload]
     },
     agentDone(s, a: { payload: { error?: string; detail?: string; stopped?: boolean } | undefined }) {
       // Stamp wall-clock turn duration (user submit -> agent_done) on this
@@ -1737,7 +1709,7 @@ export const sendMessage = createAsyncThunk(
   async (payload: { text: string; images?: import('jcode-ui-core').ChatImage[]; mode?: AgentMode; sessionId?: string; background?: boolean }, { dispatch, getState }) => {
     const state = getState() as RootState
     // sessionId override targets a specific (possibly background) session —
-    // used when draining a stashed queue after that session's agentDone.
+    // the durable outbox keeps that id through navigation and retries.
     const sessionId = payload.sessionId ?? (state.session.currentSessionId || undefined)
     const isCurrentForegroundSession = () =>
       (getState() as RootState).session.currentSessionId === (sessionId || '')
@@ -1780,44 +1752,11 @@ export const sendMessage = createAsyncThunk(
       dispatch(chatActions.setRunning(true))
       return
     }
-    // Foreground sends echo into the visible timeline; a background drain must
-    // not touch the conversation the user is currently viewing.
-    if (!payload.background) {
-      dispatch(chatActions.addMessage({ role: 'user', content: payload.text, images: payload.images }))
-      dispatch(chatActions.setRunning(true))
-    }
-    // First user turn materializes the session on disk — surface it in the
-    // sidebar immediately (title + running) before the chat HTTP round-trip.
-    if (sessionId) {
-      revealSessionInSidebar(dispatch as AppDispatch, () => getState() as RootState, {
-        uuid: sessionId,
-        title: sessionTitleFromMessage(payload.text),
-        running: true,
-      })
-    }
-    const resp = await api.chat(payload.text, payload.mode, sessionId, payload.images)
-    const sid = resp.session_id || sessionId
-    if (sid) {
-      if (!state.session.currentSessionId) dispatch(sessionActions.setCurrentSession(sid))
-      revealSessionInSidebar(dispatch as AppDispatch, () => getState() as RootState, {
-        uuid: sid,
-        title: sessionTitleFromMessage(payload.text),
-        running: true,
-      })
-      // Reconcile with the server index (now written by RecordUser).
-      void dispatch(loadSessions())
-      void dispatch(loadTasks())
+    if (!sessionId || !await outbox.enqueue(sessionId, { text: payload.text, images: payload.images })) {
+      throw new Error('Could not store the message locally')
     }
   },
 )
-
-/** Match backend generateTitle so the sidebar title doesn't flicker after refresh. */
-function sessionTitleFromMessage(content: string): string {
-  const first = content.split(/\r?\n/, 1)[0]?.trim() ?? ''
-  if (!first) return 'New session'
-  const chars = Array.from(first)
-  return chars.length > 80 ? chars.slice(0, 80).join('') + '…' : first
-}
 
 /**
  * Ensure a session/task appears in the left sidebar immediately.

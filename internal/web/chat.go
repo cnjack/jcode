@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,16 +26,7 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req struct {
-		Message   string      `json:"message"`
-		Images    []chatImage `json:"images,omitempty"`     // optional: base64-encoded images
-		Mode      string      `json:"mode,omitempty"`       // "build" or "plan"
-		SessionID string      `json:"session_id,omitempty"` // optional: the task (session) to run
-		// Source is an optional channel label (e.g. "console"/"mobile" from the
-		// cloud relay connector) propagated to the user_message event, exactly
-		// like SubmitMessage's source ("wechat"). Empty = web-originated.
-		Source string `json:"source,omitempty"`
-	}
+	var req chatRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 20<<20)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 		return
@@ -44,6 +36,22 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	receipt, ok := s.checkDelivery(w, &req)
+	if !ok {
+		return
+	}
+	if req.Steer {
+		s.offerSupplement(w, r, &req, receipt)
+		return
+	}
+	restoring := receipt != nil && s.resolveEngine(req.SessionID) == nil
+	if restoring {
+		// Never recreate a forgotten draft in whichever project is now active.
+		if meta, err := session.FindSessionMeta(req.SessionID); err != nil || meta == nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"code": "unavailable", "error": "original conversation is unavailable"})
+			return
+		}
+	}
 	modeStr := req.Mode
 	if modeStr == "" {
 		modeStr = s.activeMode()
@@ -57,19 +65,94 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	if receipt != nil {
+		// Native drops reference paths. Browser uploads are staged only once the
+		// original engine is idle. Never silently omit a deleted attachment.
+		for _, path := range req.Files {
+			if eng.env == nil || eng.env.Exec == nil || path == "" {
+				writeJSON(w, http.StatusConflict, map[string]string{"code": "attachment_missing", "error": "attachment unavailable"})
+				return
+			}
+			if info, err := eng.env.Exec.Stat(r.Context(), eng.env.ResolvePath(path)); err != nil || info == nil || !info.Exists {
+				writeJSON(w, http.StatusConflict, map[string]string{"code": "attachment_missing", "error": "cannot access attachment in original workspace"})
+				return
+			}
+		}
+	}
 	if !s.tryStartEngine(eng) {
 		writeJSON(w, http.StatusConflict, map[string]string{
 			"error": "this task is already processing a request",
+			"code":  "busy",
 		})
 		return
 	}
 
-	sessionID, err := s.submitMessage(eng, req.Message, modeStr, req.Source, req.SessionID, req.Images)
+	// Deletion and run admission are serialized by the engine lock. Check
+	// the destination again after winning it, including for a lazy restore.
+	if receipt != nil {
+		unavailable := eng.deleted.Load()
+		if restoring {
+			meta, err := session.FindSessionMeta(req.SessionID)
+			unavailable = unavailable || err != nil || meta == nil
+		}
+		if unavailable {
+			eng.running.Store(false)
+			writeJSON(w, http.StatusConflict, map[string]string{"code": "unavailable", "error": "original conversation is unavailable"})
+			return
+		}
+	}
+	sessionID, err := s.submitMessageWithOptions(eng, req.Message, modeStr, req.Source, req.SessionID, req.Images, submitMessageOptions{Receipt: receipt, MessageID: req.MessageID})
+	if errors.Is(err, session.ErrMessageAccepted) {
+		writeDeliveryAccepted(w, req.SessionID, false)
+		return
+	}
+	if errors.Is(err, session.ErrMessageMismatch) {
+		writeDeliveryConflict(w)
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "processing", "session_id": sessionID})
+}
+
+// A supplement is plain user text. An attached file, slash command or a turn
+// without a safe model boundary keeps its place for the next ordinary send.
+func (s *Server) offerSupplement(w http.ResponseWriter, r *http.Request, req *chatRequest, receipt *session.MessageReceipt) {
+	next := func() {
+		writeJSON(w, http.StatusConflict, map[string]string{"code": "next_turn", "error": runner.ErrNextTurn.Error()})
+	}
+	eng := s.resolveEngine(req.SessionID)
+	if receipt == nil || eng == nil || len(req.Images) != 0 || len(req.Files) != 0 || req.Source != "" || strings.HasPrefix(strings.TrimSpace(req.Message), "/") {
+		next()
+		return
+	}
+	eng.emu.Lock()
+	inbox, rec := eng.turnInbox, eng.recorder
+	eng.emu.Unlock()
+	if inbox == nil || rec == nil || rec.UUID() != req.SessionID {
+		next()
+		return
+	}
+	receipt.Steered = true
+	err := inbox.Offer(r.Context(), req.Message, func() error {
+		if err := rec.RecordUserOnce(*receipt, req.Message); err != nil {
+			return err
+		}
+		eng.handler.Emit("user_message", map[string]any{"content": req.Message, "source": "steer", "message_id": req.MessageID, "receipt_key": receipt.Key})
+		return nil
+	})
+	switch {
+	case err == nil || errors.Is(err, session.ErrMessageAccepted):
+		writeDeliveryAccepted(w, req.SessionID, true)
+	case errors.Is(err, session.ErrMessageMismatch):
+		writeDeliveryConflict(w)
+	case errors.Is(err, runner.ErrNextTurn):
+		next()
+	default:
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "could not confirm supplement"})
+	}
 }
 
 // engineForChat resolves the engine a chat request targets. An empty task id (or
@@ -189,6 +272,8 @@ func (s *Server) submitMessage(eng *Engine, message, mode, source, sessionID str
 }
 
 type submitMessageOptions struct {
+	MessageID    string
+	Receipt      *session.MessageReceipt
 	Model        config.ModelRef
 	Agent        *adk.ChatModelAgent
 	EventHandler handler.AgentEventHandler
@@ -266,10 +351,14 @@ func (s *Server) submitMessageWithOptions(
 	// remote/channel messages carry their source and render normally. One call
 	// emits exactly once, including Cloud-originated turns.
 	userEvent := map[string]any{"content": message, "source": source}
-	if source == "" {
+	if opts.MessageID != "" {
+		userEvent["message_id"] = opts.MessageID
+		if opts.Receipt != nil {
+			userEvent["receipt_key"] = opts.Receipt.Key
+		}
+	} else if source == "" {
 		userEvent["local_echo"] = true
 	}
-	eng.handler.Emit("user_message", userEvent)
 
 	// Ensure a recorder exists (lazy creation on first message).
 	// If the client provided a session_id and the current recorder differs,
@@ -359,11 +448,20 @@ func (s *Server) submitMessageWithOptions(
 			// prompt to the global small model for title refinement.
 			recorder.SetTitleRefiner(nil)
 		}
-		recorder.RecordUser(agentMsg, entryImages...)
+		if opts.Receipt != nil {
+			if err := recorder.RecordUserOnce(*opts.Receipt, agentMsg, entryImages...); err != nil {
+				eng.running.Store(false)
+				return "", fmt.Errorf("record user message: %w", err)
+			}
+		} else {
+			recorder.RecordUser(agentMsg, entryImages...)
+		}
 		if recorder.HasRecording() {
 			session.SaveLastSession(engineProject(eng), recorder.UUID())
 		}
 	}
+
+	eng.handler.Emit("user_message", userEvent)
 
 	// Build the user message — include images as multimodal content if provided.
 	var userMsg *schema.Message
@@ -421,6 +519,10 @@ func (s *Server) submitMessageWithOptions(
 		base = context.Background()
 	}
 	runCtx, runCancel := context.WithCancel(base)
+	var inbox *runner.TurnInbox
+	if source == "" && opts.Agent == nil {
+		runCtx, inbox = runner.WithTurnInbox(runCtx)
+	}
 	if opts.Model.Model != "" {
 		runCtx = runner.WithTurnModel(runCtx, opts.Model)
 	}
@@ -428,11 +530,15 @@ func (s *Server) submitMessageWithOptions(
 	eng.runGen++
 	gen := eng.runGen
 	eng.runCancel = runCancel
+	eng.turnInbox = inbox
 	eng.emu.Unlock()
 
 	go func() {
 		s.setTaskStatus(eng, true)
 		defer func() {
+			if inbox != nil {
+				inbox.Close()
+			}
 			// Tear down only if this run is still the current one. If a newer turn
 			// on the same engine has already taken over (runGen advanced) it now
 			// owns running/runCancel — leave them so /stop still reaches the live
@@ -443,6 +549,7 @@ func (s *Server) submitMessageWithOptions(
 			superseded := eng.runGen != gen
 			if !superseded {
 				eng.runCancel = nil
+				eng.turnInbox = nil
 				eng.running.Store(false)
 			}
 			eng.emu.Unlock()
