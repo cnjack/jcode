@@ -1157,16 +1157,6 @@ func (s *interactiveState) handleSSH(connMsg interface{}) {
 // the agent loop. It is started from RunInteractive after TUI setup.
 func (s *interactiveState) runEventLoop(initialHistory []adk.Message, initialResumeUUID string,
 	initialResumeEntries []tui.SessionEntry, hasPrompt bool, prompt string, mcpStatuses []tui.MCPStatusItem) {
-	defer func() {
-		s.env.Subagents.Shutdown()
-		if s.rec != nil {
-			s.rec.Close()
-		}
-		if s.langfuseTracer != nil {
-			s.langfuseTracer.Flush()
-		}
-	}()
-
 	s.p.Send(team.SetTeamManagerMsg{Manager: s.teamManager})
 
 	if len(mcpStatuses) > 0 {
@@ -1238,7 +1228,15 @@ func (s *interactiveState) runEventLoop(initialHistory []adk.Message, initialRes
 	// This is necessary because the main event loop blocks on handlePrompt/runner.Run,
 	// so the cancel channel must be consumed independently.
 	go func() {
-		for range cancelAgentCh {
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case _, ok := <-cancelAgentCh:
+				if !ok {
+					return
+				}
+			}
 			config.Logger().Printf("[interactive] cancelling agent job via Ctrl+C")
 			s.cancelRun()
 			if s.env.Subagents != nil {
@@ -1255,6 +1253,8 @@ func (s *interactiveState) runEventLoop(initialHistory []adk.Message, initialRes
 
 	for {
 		select {
+		case <-s.ctx.Done():
+			return
 		case sm := <-modeSelectCh:
 			if err := s.applySessionMode(sm); err != nil {
 				config.Logger().Printf("[mode] TUI mode switch failed: %v", err)
@@ -2014,13 +2014,32 @@ func RunInteractive(prompt, resumeUUID, agentName string, unsafe bool) error {
 	// Capture a git baseline so the exit summary only shows changes from this session.
 	st.sessionBaselineCommit = computeGitBaseline()
 
-	go st.runEventLoop(initialHistory, initialResumeUUID, initialResumeEntries, hasPrompt, prompt, mcpStatuses)
+	eventLoopDone := make(chan struct{})
+	go func() {
+		defer close(eventLoopDone)
+		st.runEventLoop(initialHistory, initialResumeUUID, initialResumeEntries, hasPrompt, prompt, mcpStatuses)
+	}()
 
-	if _, err := p.Run(); err != nil {
+	_, runErr := p.Run()
+	// Tea owns the exit path. Its Run can return while the worker loop is
+	// blocked in a model call or waiting for a prompt.
+	cancelFunc()
+	st.cancelRun()
+	st.env.Subagents.Shutdown()
+	select {
+	case <-eventLoopDone:
+		if st.rec != nil {
+			st.rec.Close()
+		}
+	case <-time.After(2 * time.Second):
+		config.Logger().Printf("[interactive] timed out waiting for the event loop on exit")
+	}
+	if runErr != nil {
+		notifyingH.CloseNotifiers()
 		if st.langfuseTracer != nil {
 			st.langfuseTracer.Flush()
 		}
-		return fmt.Errorf("TUI error: %w", err)
+		return fmt.Errorf("TUI error: %w", runErr)
 	}
 
 	// Send goodbye via WeChat if enabled

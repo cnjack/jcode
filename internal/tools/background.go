@@ -182,6 +182,12 @@ func (bm *BackgroundManager) closeAndDrain(ctx context.Context) {
 	}
 }
 
+func (bm *BackgroundManager) reopen() {
+	bm.mu.Lock()
+	bm.closed = false
+	bm.mu.Unlock()
+}
+
 func (bm *BackgroundManager) reset() error {
 	bm.mu.Lock()
 	defer bm.mu.Unlock()

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ThreadItem, ToolCall } from 'jcode-ui-core'
 import type { Activity } from '../lib/types'
 import { applyActivity, attachActivity } from './activity'
+import { chatActions, replayTimeline, store } from './store'
 
 const task = (id: string, sequence = 1): Activity => ({
   id, call_id: id, kind: 'subagent', name: 'review', sequence, status: 'running', started: '2026-01-02T11:00:00Z',
@@ -72,4 +73,31 @@ it('binds a completed child when the released parent carries an explicit ID', ()
   attachActivity(s.timeline, s.activities[0])
   expect(old.children).toBeUndefined()
   expect(released.children?.[0].args).toBe(step('fast.txt').args)
+})
+
+it('correlates an async launch receipt when the worker starts after another occurrence of the same call ID', () => {
+  const timeline = replayTimeline([
+    { type: 'tool_call', name: 'subagent', tool_call_id: 'a' },
+    { type: 'tool_result', name: 'subagent', tool_call_id: 'a', output: 'Background task started: sub_fast\nUse task_get' },
+    { type: 'tool_call', name: 'subagent', tool_call_id: 'a' },
+    { type: 'subagent_start', tool_call_id: 'a', subagent_id: 'sub_fast' },
+    { type: 'subagent_start', tool_call_id: 'a', subagent_id: 'sub_other' },
+  ], true)
+  attachActivity(timeline, { ...task('sub_fast'), call_id: 'a', recent: [step('first')] })
+  const cards = timeline.flatMap(row => row.kind === 'tool' ? [row.data] : [])
+  expect(cards[0].children?.[0].args).toBe(step('first').args)
+  expect(cards[1].children).toBeUndefined()
+})
+
+it('removes stale entries without losing concurrent events or advancing a stale 404', () => {
+  store.dispatch(chatActions.clearChat())
+  for (const entry of [task('a'), task('b'), task('b', 2), task('c')]) {
+    store.dispatch(chatActions.activityReceived({ task: entry }))
+  }
+  store.dispatch(chatActions.activitiesLoaded({ tasks: [], known: { a: 1, b: 1 } }))
+  store.dispatch(chatActions.activityExpired({ id: 'b', sequence: 1 }))
+  expect(store.getState().chat.activities.map(t => t.id).sort()).toEqual(['b', 'c'])
+  store.dispatch(chatActions.activityExpired({ id: 'b', sequence: 2 }))
+  expect(store.getState().chat.activities.map(t => t.id)).toEqual(['c'])
+  store.dispatch(chatActions.clearChat())
 })

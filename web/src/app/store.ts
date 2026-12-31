@@ -77,6 +77,7 @@ export function replayTimeline(entries: SessionEntry[], sessionRunning: boolean)
   const occurrenceIndex = replayOperationsByOccurrence(entries)
   const timeline: ThreadItem[] = []
   const pendingToolCalls = new Map<string, ToolCall>()
+  const launchedChildren = new Map<string, Delegation>()
   const unresolvedToolCalls = new Set<ToolCall>()
   const toolsByOperationID = new Map<string, ToolCall>()
 
@@ -136,7 +137,11 @@ export function replayTimeline(entries: SessionEntry[], sessionRunning: boolean)
       unresolvedToolCalls.add(tc)
       if (tc.operationID) toolsByOperationID.set(tc.operationID, tc)
     } else if (e.type === 'subagent_start' && e.subagent_id && e.tool_call_id) {
-      const host: Delegation | undefined = pendingToolCalls.get(e.tool_call_id)
+      // A detached worker can start after its launch receipt. Its generated
+      // ID in that receipt is stronger than a reused model-supplied call ID.
+      const launched = launchedChildren.get(e.subagent_id)
+      const host: Delegation | undefined = launched?.toolCallID === e.tool_call_id
+        ? launched : pendingToolCalls.get(e.tool_call_id)
       if (host?.name === 'subagent' && !host.activityID) host.activityID = e.subagent_id
     } else if (e.type === 'tool_result') {
       const tc = findReplayTool(e, pendingToolCalls, toolsByOperationID, timeline)
@@ -146,6 +151,14 @@ export function replayTimeline(entries: SessionEntry[], sessionRunning: boolean)
         toolsByOperationID.set(e.operation_id, tc)
       }
       applyReplayToolResult(tc, e, artifactsByID)
+      if (tc.name === 'subagent' && !e.denied && !e.error) {
+        const id = /^Background task started: (sub_[A-Za-z0-9_-]+)(?:\n|$)/.exec(e.output ?? '')?.[1]
+        if (id) {
+          const parent: Delegation = tc
+          parent.activityID = id
+          launchedChildren.set(id, parent)
+        }
+      }
       unresolvedToolCalls.delete(tc)
       if (e.tool_call_id && pendingToolCalls.get(e.tool_call_id) === tc) {
         pendingToolCalls.delete(e.tool_call_id)
@@ -978,6 +991,7 @@ const chatSlice = createSlice({
     },
     setTimeline(s, a: { payload: ThreadItem[] }) {
       s.timeline = a.payload
+      for (const task of s.activities) attachActivity(s.timeline, task)
     },
     truncateTimelineFrom(s, a: { payload: string }) {
       const idx = s.timeline.findIndex((i) => i.kind === 'message' && i.data.id === a.payload)
@@ -1030,8 +1044,16 @@ const chatSlice = createSlice({
     activityReceived(s, a: { payload: { task: Activity; step?: ActivityStep } }) {
       applyActivity(s, a.payload.task, a.payload.step)
     },
-    activitiesLoaded(s, a: { payload: Activity[] }) {
-      for (const task of a.payload) applyActivity(s, task)
+    activitiesLoaded(s, a: { payload: { tasks: Activity[]; known: Record<string, number> } }) {
+      const { tasks, known } = a.payload
+      const present = new Set(tasks.map(task => task.id))
+      // Evict only rows observed before the request and unchanged since.
+      // Preserve workers that started or advanced while the GET was in flight.
+      s.activities = s.activities.filter(task => present.has(task.id) || known[task.id] !== task.sequence)
+      for (const task of tasks) applyActivity(s, task)
+    },
+    activityExpired(s, a: { payload: { id: string; sequence: number } }) {
+      s.activities = s.activities.filter(task => task.id !== a.payload.id || task.sequence !== a.payload.sequence)
     },
     setApprovalResolving(s, a: { payload: { id: string; resolving: boolean } }) {
       const item = s.timeline.find((i) => i.kind === 'approval' && i.data.id === a.payload.id)

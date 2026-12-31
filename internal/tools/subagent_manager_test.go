@@ -7,6 +7,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/cnjack/jcode/internal/config"
+	"github.com/cnjack/jcode/internal/flow"
 )
 
 func TestTaskManager_SyncSubmit(t *testing.T) {
@@ -468,4 +471,85 @@ func TestTaskManagerToolSchemasAndResults(t *testing.T) {
 			t.Errorf("%s: %s %v", tc.input, out, err)
 		}
 	}
+}
+
+func TestTaskManagerFlowRevoke(t *testing.T) {
+	roles := map[string]config.AgentRoleConfig{"reviewer": {}, "explore": {}}
+	for _, role := range []string{"general", "coordinator", " reviewer ", "explore", ""} {
+		t.Run(role, func(t *testing.T) {
+			m := NewSessionTasks(nil, nil)
+			t.Cleanup(m.Shutdown)
+			entered := make(chan struct{})
+			run := m.TrackFlow(func(ctx context.Context, _ flow.AgentSpec) (flow.AgentResult, error) {
+				close(entered)
+				<-ctx.Done()
+				return flow.AgentResult{}, ctx.Err()
+			}, roles)
+			result := make(chan error, 1)
+			spec := flow.AgentSpec{AgentType: role}
+			go func() {
+				_, err := run(t.Context(), spec)
+				result <- err
+			}()
+			select {
+			case <-entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("workflow did not start")
+			}
+			m.SetPlanMode(true)
+			select {
+			case err := <-result:
+				if err == nil {
+					t.Fatal("write-capable workflow survived plan mode")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("workflow did not drain")
+			}
+			if _, err := run(t.Context(), spec); err == nil {
+				t.Fatal("write-capable workflow admitted in plan mode")
+			}
+			explore := m.TrackFlow(func(context.Context, flow.AgentSpec) (flow.AgentResult, error) {
+				return flow.AgentResult{Text: "read"}, nil
+			}, nil)
+			if got, err := explore(t.Context(), flow.AgentSpec{}); err != nil || got.Text != "read" {
+				t.Fatalf("built-in explore %v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestTaskManagerDeclinedResetPreservesSession(t *testing.T) {
+	bm := newBgManagerForTest(t)
+	m := NewSubagentTaskManager(2, 10)
+	m.SetActivitySources(bm, nil)
+	t.Cleanup(m.Shutdown)
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	id, _, err := m.Submit(t.Context(), &SubagentTask{}, func(context.Context) (string, error) {
+		close(entered)
+		<-release
+		return "", nil
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err = m.reset(ctx); err == nil {
+		t.Fatal("switched while a worker was still draining")
+	}
+	if task, err := m.Get(id); err != nil || task.Status != TaskStatusStopping {
+		t.Fatalf("lost draining task %v %v", task, err)
+	}
+	if _, _, err = m.Submit(t.Context(), &SubagentTask{}, func(context.Context) (string, error) {
+		return "ok", nil
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	command := bm.Run(t.Context(), "echo resumed")
+	if command == "" {
+		t.Fatal("background manager remained closed")
+	}
+	waitBgTask(t, bm, command)
 }

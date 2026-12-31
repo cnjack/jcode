@@ -493,18 +493,30 @@ func (m *SubagentTaskManager) Reset() error {
 	if m == nil {
 		return nil
 	}
-	m.Shutdown()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return m.reset(ctx)
+}
+
+func (m *SubagentTaskManager) reset(ctx context.Context) error {
+	m.Close(ctx)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// A refused resume leaves the same session active. Restore admission
+	// without dropping its history or releasing any still-draining slot.
+	m.closed = false
 	if m.runningCountLocked() != 0 {
+		if m.commands != nil {
+			m.commands.reopen()
+		}
 		return fmt.Errorf("waiting for previous session tasks to stop; retry session switch")
 	}
 	if m.commands != nil {
 		if err := m.commands.reset(); err != nil {
+			m.commands.reopen()
 			return err
 		}
 	}
 	clear(m.tasks)
-	m.closed = false
 	return nil
 }

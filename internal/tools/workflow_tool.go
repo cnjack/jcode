@@ -146,7 +146,7 @@ func (t *workflowRunTool) InvokableRun(ctx context.Context, argumentsInJSON stri
 		Tracer:       t.deps.Tracer,
 		AgentRoles:   t.deps.AgentRoles,
 	})
-	eng := flow.New(t.deps.TaskManager.TrackFlow(spawn), sink, flow.WithResolver(loader.Resolve))
+	eng := flow.New(t.deps.TaskManager.TrackFlow(spawn, t.deps.AgentRoles), sink, flow.WithResolver(loader.Resolve))
 
 	config.Logger().Printf("[workflow_run] start name=%q inline=%v", wf.Meta.Name, in.Script != "")
 	result, err := eng.Run(ctx, wf, flow.RunOptions{Args: runArgs})

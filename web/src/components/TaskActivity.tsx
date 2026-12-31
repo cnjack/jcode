@@ -4,13 +4,15 @@ import { useTranslation } from 'react-i18next'
 import { finished } from '../app/activity'
 import { useAppDispatch, useAppSelector } from '../app/hooks'
 import { chatActions } from '../app/store'
-import { api } from '../lib/api'
+import { api, isAPIError } from '../lib/api'
 import type { Activity } from '../lib/types'
 
 export function TaskActivity({ session }: { session: string }) {
   const dispatch = useAppDispatch()
   const { t } = useTranslation()
   const activities = useAppSelector(s => s.chat.activities)
+  const boundary = useRef(activities)
+  boundary.current = activities
   const connected = useAppSelector(s => s.session.wsConnected)
   const epoch = useAppSelector(s => s.chat.activityEpoch)
   const waiting = useAppSelector(s => s.chat.timeline.filter(row =>
@@ -23,17 +25,24 @@ export function TaskActivity({ session }: { session: string }) {
   useEffect(() => {
     if (!session) return
     let current = true
+    const known = Object.fromEntries(boundary.current.map(task => [task.id, task.sequence]))
     void api.activities(session).then(tasks => {
       if (!current) return
       setFailed(false)
-      dispatch(chatActions.activitiesLoaded(tasks))
+      dispatch(chatActions.activitiesLoaded({ tasks, known }))
     }, () => {
       if (current) setFailed(true)
     })
     return () => { current = false }
   }, [session, connected, dispatch, retry, epoch])
 
-  if (!activities.length && !waiting) return null
+  if (!activities.length && !waiting) {
+    return failed ? (
+      <button type="button" className="mb-1 px-2 py-1 text-xs text-[var(--color-error-fg)]" onClick={() => setRetry(n => n + 1)}>
+        {t('activity.unavailable')} · {t('common.retry')}
+      </button>
+    ) : null
+  }
   const active = activities.filter(a => !finished(a))
   const attention = activities.filter(a => a.status === 'failed' || a.waiting_for)
   const ordered = [...active, ...activities.filter(finished).reverse()]
@@ -100,8 +109,13 @@ function ActivityRow({ session, item, parent }: { session: string; item: Activit
       const { output, ...summary } = next
       dispatch(chatActions.activityReceived({ task: summary }))
       if (!stop) setResult(output || next.error || t('activity.empty'))
-    } catch {
-      setError(true)
+    } catch (err) {
+      if (!mounted.current) return
+      if (isAPIError(err) && err.status === 404) {
+        dispatch(chatActions.activityExpired({ id: item.id, sequence: item.sequence }))
+      } else {
+        setError(true)
+      }
     } finally {
       setBusy(false)
     }

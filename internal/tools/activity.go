@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/cnjack/jcode/internal/config"
 	"github.com/cnjack/jcode/internal/flow"
 	"github.com/cnjack/jcode/internal/team"
 	"github.com/cnjack/jcode/internal/toolpolicy"
@@ -118,12 +119,17 @@ func (m *SubagentTaskManager) StopActivity(id string) error {
 
 // TrackFlow preserves the original Flow scheduler, result type and retries.
 // Its admission limit is owned by the workflow engine.
-func (m *SubagentTaskManager) TrackFlow(spawn flow.SpawnFunc) flow.SpawnFunc {
+func (m *SubagentTaskManager) TrackFlow(spawn flow.SpawnFunc, roles map[string]config.AgentRoleConfig) flow.SpawnFunc {
 	if m == nil {
 		return spawn
 	}
 	return func(ctx context.Context, spec flow.AgentSpec) (flow.AgentResult, error) {
-		task := &SubagentTask{Kind: "flow", Name: spec.Label, AgentType: spec.AgentType, Model: spec.Model, CallID: toolpolicy.ToolCallIDFromContext(ctx)}
+		roleName := flowRoleName(spec.AgentType)
+		role, custom := roles[roleName]
+		task := &SubagentTask{Kind: "flow", Name: spec.Label, AgentType: roleName, Model: spec.Model, CallID: toolpolicy.ToolCallIDFromContext(ctx), mayWrite: custom || roleName != AgentTypeExplore}
+		if custom && role.Model != "" {
+			task.Model = role.Model
+		}
 		if task.Name == "" {
 			task.Name = "workflow_run"
 		}
