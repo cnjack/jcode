@@ -953,6 +953,15 @@ export default {
   },
 
   contextCapacity: {
+    checkpoint: '요약된 턴',
+    retained: '원문을 유지한 턴',
+    source: '원문 보기',
+    pending: '남은 작업',
+    smaller: '대상 모델의 컨텍스트가 더 작습니다',
+    fixed: '현재 지침 및 도구',
+    insufficient: '지침과 도구만으로도 한도를 초과할 수 있습니다. 도구를 줄이거나 더 큰 창을 선택하세요.',
+    available: '입력 가능',
+    switchModel: '모델 전환',
     title: '컨텍스트 용량',
     messages: '메시지',
     systemTools: '시스템 도구',

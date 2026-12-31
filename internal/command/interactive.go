@@ -15,7 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/adk/middlewares/reduction"
-	"github.com/cloudwego/eino/adk/middlewares/summarization"
+
 	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
@@ -65,7 +65,6 @@ type interactiveState struct {
 	activeModel          string
 	rec                  *session.Recorder
 	planStore            *tools.PlanStore
-	summCapture          *agent.SummarizationCapture
 	systemPrompt         string
 	toolList             []tool.BaseTool
 	agentMode            tui.AgentMode
@@ -344,63 +343,15 @@ func (s *interactiveState) createAgentWithModeCatalog(
 		providerName, modelName = s.cfg.GetProviderModel()
 	}
 	contextLimit := internalmodel.ResolveContextLimit(s.registry, s.cfg, providerName, modelName)
-	// effLimit reserves output/summary headroom so trigger math never lets the
-	// real window overflow before compaction fires. The reminder middleware
-	// keeps the raw limit (occupancy display semantics, not trigger budget).
-	effLimit := internalmodel.EffectiveContextLimit(contextLimit)
-	// compactThreshold drives summarization + compaction; the reduction (lighter,
-	// earlier tool-output clearing) threshold derives from it inside
-	// agent.BuildReductionConfig.
 	compactThreshold := s.cfg.CompactionThreshold()
-
-	summMw, err := summarization.New(s.ctx, &summarization.Config{
-		Model: s.chatModel,
-		Trigger: &summarization.TriggerCondition{
-			ContextTokens: int(float64(effLimit) * compactThreshold),
-		},
-		TranscriptFilePath: filepath.Join(config.ConfigDir(), "transcript.txt"),
-		Finalize: func(ctx context.Context, originalMsgs []adk.Message, summary adk.Message) ([]adk.Message, error) {
-			var systemMsgs []adk.Message
-			var contextN int
-			for _, msg := range originalMsgs {
-				if msg.Role == schema.System {
-					systemMsgs = append(systemMsgs, msg)
-				} else {
-					contextN++
-				}
-			}
-			s.summCapture.Capture(summary.Content, contextN)
-			config.Logger().Printf("[summarization] Finalize: compacted %d context messages", contextN)
-			if s.agentTokenUsage != nil {
-				s.agentTokenUsage.ResetContext()
-			}
-			if s.p != nil {
-				s.p.Send(tui.CompactDoneMsg{})
-			}
-			return append(systemMsgs, summary), nil
-		},
-	})
-	if err != nil {
-		config.Logger().Printf("[agent] summarization middleware init error: %v", err)
-		// Fallback only: when the high-fidelity eino summarizer is unavailable,
-		// register the lossy in-run compaction middleware as a window guardrail.
-		// The two are mutually exclusive — never both in the same run — because
-		// this one truncates messages to 500 chars and its result is not synced
-		// back to s.history across turns.
-		compactionStrategy := agent.NewThresholdCompactionStrategy(compactThreshold, s.chatModel, 6)
-		compactionMw := agent.NewCompactionMiddleware(compactionStrategy, effLimit, s.agentTokenUsage, func(savedTokens int) {
-			if s.agentTokenUsage != nil {
-				s.agentTokenUsage.ResetContext()
-			}
-			if s.p != nil {
-				s.p.Send(tui.CompactDoneMsg{OldTokens: 0, NewTokens: 0})
-			}
-		})
-		handlers = append(handlers, compactionMw)
-	} else {
-		handlers = append(handlers, summMw)
-	}
-
+	handlers = append(handlers, agent.NewCheckpointMiddleware(s.chatModel, contextLimit, compactThreshold, func() {
+		if s.agentTokenUsage != nil {
+			s.agentTokenUsage.ResetContext()
+		}
+		if s.p != nil {
+			s.p.Send(tui.CommandNoticeMsg{Label: "Context", Text: "Earlier turns summarized. Original messages are available in history."})
+		}
+	}))
 	reductionMw, err := reduction.New(s.ctx, agent.BuildReductionConfig(
 		filepath.Join(config.ConfigDir(), "reduction"),
 		contextLimit,
@@ -834,14 +785,11 @@ func (s *interactiveState) handlePrompt(userPrompt string) {
 	if s.agentTokenUsage == nil {
 		s.agentTokenUsage = &internalmodel.TokenUsage{}
 	}
-	s.history = append(s.history, schema.UserMessage(userPrompt))
 	s.history = agent.DrainBgNotifications(s.bgManager, s.history)
+	s.history = append(s.history, schema.UserMessage(userPrompt))
 	s.approvalState.OnTurnStart() // reset the per-turn reviewer denial breaker
 	result := runner.Run(runCtx, s.ag, s.history, s.h, s.rec, s.env.TodoStore, s.env.GoalStore, s.langfuseTracer, s.agentTokenUsage)
-	if len(result.Messages) > 0 {
-		s.history = append(s.history, result.Messages...)
-	}
-	s.history = agent.SyncSummarization(s.summCapture, s.history, s.rec)
+	s.history = result.AppendTo(s.history)
 	s.handlePlanCompletion(result)
 }
 
@@ -881,10 +829,7 @@ func (s *interactiveState) handlePlanCompletion(planResult runner.RunResult) {
 		}
 		s.history = append(s.history, schema.UserMessage(revisePrompt))
 		result := runner.Run(s.runCtx, s.ag, s.history, s.h, s.rec, s.env.TodoStore, s.env.GoalStore, s.langfuseTracer, s.agentTokenUsage)
-		if len(result.Messages) > 0 {
-			s.history = append(s.history, result.Messages...)
-		}
-		s.history = agent.SyncSummarization(s.summCapture, s.history, s.rec)
+		s.history = result.AppendTo(s.history)
 		s.handlePlanCompletion(result)
 		return
 	}
@@ -911,10 +856,7 @@ func (s *interactiveState) handlePlanCompletion(planResult runner.RunResult) {
 	}
 	s.history = append(s.history, schema.UserMessage(execPrompt))
 	result := runner.Run(s.ctx, s.ag, s.history, s.h, s.rec, s.env.TodoStore, s.env.GoalStore, s.langfuseTracer, s.agentTokenUsage)
-	if len(result.Messages) > 0 {
-		s.history = append(s.history, result.Messages...)
-	}
-	s.history = agent.SyncSummarization(s.summCapture, s.history, s.rec)
+	s.history = result.AppendTo(s.history)
 
 	if s.env.TodoStore.HasItems() && !s.env.TodoStore.HasIncomplete() {
 		config.Logger().Printf("[plan] all todos complete, switching to normal mode")
@@ -1102,32 +1044,24 @@ func (s *interactiveState) handleConfig(cfgMsg *config.Config) {
 }
 
 func (s *interactiveState) handleCompact() {
-	var oldTokens int64
-	if s.agentTokenUsage != nil {
-		_, _, oldTokens = s.agentTokenUsage.Get()
-	}
-	oldLen := len(s.history)
 	compactCtx := s.ctx
 	if s.rec != nil && s.rec.UUID() != "" {
 		compactCtx = internalmodel.WithProviderSessionID(compactCtx, s.rec.UUID())
 	}
-	s.history = agent.CompactHistory(compactCtx, s.chatModel, s.history)
-	var newTokens int64
-	if s.agentTokenUsage != nil {
-		_, _, newTokens = s.agentTokenUsage.Get()
+	provider, model := s.activeProvider, s.activeModel
+	if provider == "" || model == "" {
+		provider, model = s.cfg.GetProviderModel()
 	}
-	if s.rec != nil && len(s.history) < oldLen && len(s.history) > 0 {
-		// history[0] is the summary system message; everything after it is the
-		// tail kept verbatim, which resume re-attaches via KeptN.
-		s.rec.RecordCompact(s.history[0].Content, oldLen-len(s.history), len(s.history)-1)
+	limit := internalmodel.ResolveContextLimit(s.registry, s.cfg, provider, model)
+	next, before, after, err := agent.CompactHistory(compactCtx, s.chatModel, s.history, s.rec, limit)
+	if err != nil {
+		config.Logger().Printf("[compact] %v", err)
 	}
-	if s.agentTokenUsage != nil {
+	s.history = next
+	if after > 0 && s.agentTokenUsage != nil {
 		s.agentTokenUsage.ResetContext()
 	}
-	s.p.Send(tui.CompactDoneMsg{
-		OldTokens: oldTokens,
-		NewTokens: newTokens,
-	})
+	s.p.Send(tui.CompactDoneMsg{OldTokens: int64(before), NewTokens: int64(after), Err: err})
 }
 
 func (s *interactiveState) handleAddModel() {
@@ -1271,10 +1205,7 @@ func (s *interactiveState) runEventLoop(initialHistory []adk.Message, initialRes
 		runCancel()
 		s.runCtx = nil
 		s.agentRunning.Store(false)
-		if len(result.Messages) > 0 {
-			s.history = append(s.history, result.Messages...)
-		}
-		s.history = agent.SyncSummarization(s.summCapture, s.history, s.rec)
+		s.history = result.AppendTo(s.history)
 	}
 
 	promptCh := tui.GetPromptChannel()
@@ -1589,7 +1520,6 @@ func RunInteractive(prompt, resumeUUID, agentName string, unsafe bool) error {
 		env:                  env,
 		bgManager:            bgManager,
 		planStore:            planStore,
-		summCapture:          &agent.SummarizationCapture{},
 		systemPrompt:         systemPrompt,
 		agentMode:            tui.ModeNormal,
 		envInfo:              envInfo,

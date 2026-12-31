@@ -206,6 +206,7 @@ export interface ModelInfo {
   name: string
   tool_call: boolean
   context_limit?: number
+  usable_input?: number
   reasoning?: boolean
   recommended?: boolean
   default_enabled?: boolean
@@ -662,6 +663,14 @@ export interface TaskContextBreakdown {
 }
 
 export interface TaskStats {
+  checkpoint?: {
+    through: number
+    preserved: number[]
+    before: number
+    after: number
+    inputs?: string[]
+    pending?: string[]
+  }
   uuid: string
   is_active: boolean
   context?: TaskContextBreakdown

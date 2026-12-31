@@ -12,7 +12,7 @@ import (
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/adk/middlewares/reduction"
-	"github.com/cloudwego/eino/adk/middlewares/summarization"
+
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 	acp "github.com/coder/acp-go-sdk"
@@ -749,17 +749,7 @@ func (a *acpAgent) buildAgentSession(
 
 	var handlers []adk.ChatModelAgentMiddleware
 
-	summMw, err := summarization.New(ctx, &summarization.Config{
-		Model: chatModel,
-		Trigger: &summarization.TriggerCondition{
-			ContextTokens: int(float64(contextLimit) * compactThreshold),
-		},
-		TranscriptFilePath: filepath.Join(config.ConfigDir(), "transcript.txt"),
-	})
-	if err == nil {
-		handlers = append(handlers, summMw)
-	}
-
+	handlers = append(handlers, agent.NewCheckpointMiddleware(chatModel, contextLimit, compactThreshold, tokenUsage.ResetContext))
 	reductionMw, err := reduction.New(ctx, agent.BuildReductionConfig(
 		filepath.Join(config.ConfigDir(), "reduction"),
 		contextLimit,
@@ -1105,9 +1095,7 @@ func (a *acpAgent) Prompt(ctx context.Context, params acp.PromptRequest) (acp.Pr
 	result := runner.Run(promptCtx, ag, history, sess.h, sess.rec, sess.todoStore, sess.env.GoalStore, sess.tracer, sess.tokenUsage)
 
 	sess.mu.Lock()
-	if len(result.Messages) > 0 {
-		sess.history = append(sess.history, result.Messages...)
-	}
+	sess.history = result.AppendTo(sess.history)
 	sess.cancel = nil
 	sess.mu.Unlock()
 

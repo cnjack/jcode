@@ -75,6 +75,15 @@ export interface ProductComposerStrings {
   effortDefault: string
 
   // ── context-capacity popup ──
+  contextCheckpoint: string
+  contextRetained: string
+  contextSource: string
+  contextPending: string
+  contextSmaller: string
+  contextFixed: string
+  contextInsufficient: string
+  contextAvailable: string
+  contextSwitchModel: string
   contextTitle: string
   contextSystemPrompt: string
   contextSystemTools: string
@@ -209,6 +218,15 @@ export const defaultProductComposerStrings: ProductComposerStrings = {
   effortTitle: 'Reasoning effort for this model',
   effortDefault: 'Default',
 
+  contextCheckpoint: 'Summary through turn',
+  contextRetained: 'Original instructions kept',
+  contextSource: 'View original input',
+  contextPending: 'Open tasks',
+  contextSmaller: 'This model has a smaller window',
+  contextFixed: 'Current instructions and tools',
+  contextInsufficient: 'These alone may exceed the input limit. Reduce tools or choose a larger window.',
+  contextAvailable: 'Available for input',
+  contextSwitchModel: 'Switch model',
   contextTitle: 'Context capacity',
   contextSystemPrompt: 'System prompt',
   contextSystemTools: 'System tools',

@@ -17,7 +17,7 @@ import (
 
 	"github.com/cloudwego/eino/adk"
 	"github.com/cloudwego/eino/adk/middlewares/reduction"
-	"github.com/cloudwego/eino/adk/middlewares/summarization"
+
 	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/spf13/cobra"
@@ -770,15 +770,12 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 			return plan
 		}
 
-		// Per-task compaction paths — transcript + reduction must be task-scoped or
-		// concurrent summarization across tasks would corrupt a shared file.
+		// Keep offloaded tool results separate across tasks. Checkpoints use the recorder.
 		taskUUID := "task"
 		if trec != nil {
 			taskUUID = trec.UUID()
 		}
-		transcriptPath := filepath.Join(config.ConfigDir(), "transcripts", taskUUID+".txt")
 		reductionRoot := filepath.Join(config.ConfigDir(), "reduction", taskUUID)
-		_ = os.MkdirAll(filepath.Dir(transcriptPath), 0o755)
 		_ = os.MkdirAll(reductionRoot, 0o755)
 
 		makeAgent := func(
@@ -809,7 +806,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 				middlewares = append(middlewares, langfuseTracer.AgentMiddleware())
 			}
 
-			handlers := webContextHandlers(ctx, cm, ttok, ctxLimit, agentCfg.CompactionThreshold(), transcriptPath, reductionRoot, !excludeInteractive && !headless)
+			handlers := webContextHandlers(ctx, cm, ttok, ctxLimit, agentCfg.CompactionThreshold(), reductionRoot, !excludeInteractive && !headless)
 
 			// Env-drift/AGENTS.md refresh only applies to local tasks: for a
 			// remote executor taskPwd lives on the remote host, so collecting
@@ -1353,21 +1350,9 @@ func startWebServer(runtime webServerRuntime) error {
 // lifetime and aggregate size. Insert the user supplement after that pass.
 // Approval remains inside the entire chain.
 func webContextHandlers(ctx context.Context, cm model.ToolCallingChatModel, ttok *internalmodel.TokenUsage,
-	ctxLimit int, compactThreshold float64, transcriptPath, reductionRoot string, interactive bool,
+	ctxLimit int, compactThreshold float64, reductionRoot string, interactive bool,
 ) []adk.ChatModelAgentMiddleware {
-	var handlers []adk.ChatModelAgentMiddleware
-
-	summMw, err := summarization.New(ctx, &summarization.Config{
-		Model: cm,
-		Trigger: &summarization.TriggerCondition{
-			ContextTokens: int(float64(ctxLimit) * compactThreshold),
-		},
-		TranscriptFilePath: transcriptPath,
-	})
-	if err == nil {
-		handlers = append(handlers, summMw)
-	}
-
+	handlers := []adk.ChatModelAgentMiddleware{agent.NewCheckpointMiddleware(cm, ctxLimit, compactThreshold, ttok.ResetContext)}
 	reductionMw, err := reduction.New(ctx, agent.BuildReductionConfig(
 		reductionRoot,
 		ctxLimit,

@@ -86,6 +86,15 @@ func (s *Server) handleUsageStats(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleTaskStats(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	resp := map[string]any{"uuid": id}
+	// Only the expanded context panel requests this replay. Ordinary stats
+	// polls should not parse a long session, or receive prompt text.
+	if r.URL.Query().Get("checkpoint") == "1" {
+		if entries, err := session.LoadSession(id); err == nil {
+			if snapshot := session.ReconstructState(entries); snapshot.Checkpoint != nil {
+				resp["checkpoint"] = snapshot.Checkpoint
+			}
+		}
+	}
 
 	// Resolve the live engine for this task id: by task id, or (covering a
 	// recorder swap) by the active engine's recorder UUID.

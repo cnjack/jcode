@@ -88,6 +88,15 @@ function buildStrings(t: (key: string, opts?: Record<string, unknown>) => string
     effortTitle: t('chat.model.effortTitle'),
     effortDefault: t('chat.model.effortDefault'),
 
+    contextCheckpoint: t('contextCapacity.checkpoint'),
+    contextRetained: t('contextCapacity.retained'),
+    contextSource: t('contextCapacity.source'),
+    contextPending: t('contextCapacity.pending'),
+    contextSmaller: t('contextCapacity.smaller'),
+    contextFixed: t('contextCapacity.fixed'),
+    contextInsufficient: t('contextCapacity.insufficient'),
+    contextAvailable: t('contextCapacity.available'),
+    contextSwitchModel: t('contextCapacity.switchModel'),
     contextTitle: t('contextCapacity.title'),
     contextSystemPrompt: t('contextCapacity.systemPrompt'),
     contextSystemTools: t('contextCapacity.systemTools'),
@@ -255,7 +264,16 @@ export const productComposerActions = {
 
   async fetchTaskStats(sessionId: string) {
     try {
-      return await api.taskStats(sessionId)
+      const stats = await api.taskStats(sessionId, true)
+      const state = store.getState()
+      if (state.session.currentSessionId !== sessionId) return null
+      if (!stats.checkpoint) return stats
+      // Resolve source text from the already-visible transcript. The stats
+      // API returns original ordinals, never a second copy of the content.
+      const inputs = state.chat.timeline.flatMap(item =>
+        item.kind === 'message' && item.data.role === 'user' ? [item.data.content] : [])
+      const pending = state.chat.todos.filter(t => t.status === 'pending' || t.status === 'in_progress').map(t => t.title)
+      return { ...stats, checkpoint: { ...stats.checkpoint, inputs, pending } }
     } catch {
       return null
     }

@@ -131,6 +131,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		Name                   string                  `json:"name"`
 		ToolCall               bool                    `json:"tool_call"`
 		ContextLimit           int                     `json:"context_limit,omitempty"`
+		UsableInput            int                     `json:"usable_input,omitempty"`
 		Reasoning              bool                    `json:"reasoning,omitempty"`
 		Recommended            bool                    `json:"recommended,omitempty"`
 		DefaultEnabled         bool                    `json:"default_enabled,omitempty"`
@@ -188,10 +189,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		}
 		modelIndexes := make(map[string]int, len(models))
 		for _, m := range models {
-			ctx := 0
-			if m.Limit != nil {
-				ctx = m.Limit.Context
-			}
+			ctx := model.ResolveContextLimit(registry, cfg, rp.ID, m.ID)
 			ref := config.ModelRef{Provider: rp.ID, Model: m.ID}
 			enabled := modelState.IsModelEnabled(ref, m.DefaultEnabled)
 			inputModalities, outputModalities := modelModalities(m)
@@ -200,7 +198,7 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 				availability = "unknown"
 			}
 			pi.Models = append(pi.Models, modelInfo{
-				ID: m.ID, Name: m.Name, ToolCall: m.ToolCall, ContextLimit: ctx,
+				ID: m.ID, Name: m.Name, ToolCall: m.ToolCall, ContextLimit: ctx, UsableInput: model.EffectiveContextLimit(ctx),
 				Reasoning: m.Reasoning, Recommended: m.Recommended,
 				DefaultEnabled: m.DefaultEnabled, Enabled: enabled,
 				ImageSupport:     hasModality(inputModalities, "image"),
@@ -301,8 +299,9 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 		if alreadyListed {
 			continue
 		}
+		ctx := model.ResolveContextLimit(registry, cfg, ref.Provider, ref.Model)
 		result[providerIndex].Models = append(result[providerIndex].Models, modelInfo{
-			ID: ref.Model, Name: ref.Model, ToolCall: true, Enabled: true,
+			ID: ref.Model, Name: ref.Model, ToolCall: true, Enabled: true, ContextLimit: ctx, UsableInput: model.EffectiveContextLimit(ctx),
 			InputModalities: []string{"text"}, OutputModalities: []string{"text"},
 			CapabilityAvailability: "unsupported",
 		})
@@ -344,8 +343,8 @@ func (s *Server) handleListModels(w http.ResponseWriter, r *http.Request) {
 				}
 				result[index].Models = append(result[index].Models, modelInfo{
 					ID: cloudModel.ModelID, Name: cloudModel.ModelName,
-					ToolCall:       cloudModel.Capabilities.Tools,
-					ContextLimit:   cloudModel.ContextWindow,
+					ToolCall:     cloudModel.Capabilities.Tools,
+					ContextLimit: cloudModel.ContextWindow, UsableInput: model.EffectiveContextLimit(cloudModel.ContextWindow),
 					Reasoning:      cloudModel.Capabilities.Reasoning,
 					DefaultEnabled: true, Enabled: true,
 					ImageSupport:     cloudModel.Capabilities.Image,

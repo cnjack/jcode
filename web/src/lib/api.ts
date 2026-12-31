@@ -136,7 +136,8 @@ export const api = {
       body: JSON.stringify(prefs),
     }),
   usageStats: (days = 30) => request<UsageStats>(`/api/usage/stats?days=${days}`),
-  taskStats: (id: string) => request<TaskStats>(`/api/tasks/${encodeURIComponent(id)}/stats`),
+  taskStats: (id: string, checkpoint = false) =>
+    request<TaskStats>(`/api/tasks/${encodeURIComponent(id)}/stats` + (checkpoint ? '?checkpoint=1' : '')),
   uploadTaskFile: (taskId: string, file: File) => {
     const form = new FormData()
     form.append('file', file, file.name || 'attachment')

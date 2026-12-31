@@ -126,6 +126,7 @@ type GoalSnapshot struct {
 // SessionState is the full recoverable state from a session file, including
 // conversation history, plan, todos, mode, and environment.
 type SessionState struct {
+	Checkpoint   *CheckpointView
 	History      []adk.Message
 	Plan         *PlanSnapshot      // nil if no plan events found
 	Todos        []TodoSnapshotItem // last todo snapshot, nil if none
@@ -153,6 +154,8 @@ func ReconstructState(entries []Entry) *SessionState {
 
 	var msgs []adk.Message
 	var lastTarget string
+	var userTurns []int
+	userCount := 0
 
 	for _, e := range entries {
 		// Subagent boundary markers are informational (TUI replay) only.
@@ -166,6 +169,8 @@ func ReconstructState(entries []Entry) *SessionState {
 			state.Agent = e.Agent
 
 		case EntryUser:
+			userCount++
+			userTurns = append(userTurns, userCount)
 			msgs = append(msgs, entryToUserMessage(e))
 
 		case EntryAssistant:
@@ -218,6 +223,19 @@ func ReconstructState(entries []Entry) *SessionState {
 			}
 
 		case EntryCompact:
+			if e.Checkpoint != nil {
+				if next, ok := e.Checkpoint.Apply(msgs, e.Summary); ok && len(userTurns) == e.Checkpoint.Users {
+					cp := e.Checkpoint
+					view := &CheckpointView{Through: userTurns[cp.Covered-1], Before: cp.Before, After: cp.After}
+					for _, n := range cp.Preserved {
+						view.Preserved = append(view.Preserved, userTurns[n])
+					}
+					userTurns = append(append([]int(nil), view.Preserved...), userTurns[cp.Covered:]...)
+					state.Checkpoint = view
+					msgs = next
+				}
+				continue
+			}
 			// Replace accumulated history with the compact summary plus the
 			// KeptN trailing messages the live agent kept verbatim (the tail
 			// entries precede the compact event on disk, so they are already
@@ -236,6 +254,9 @@ func ReconstructState(entries []Entry) *SessionState {
 			for tailStart > 0 && tailStart < len(msgs) && msgs[tailStart].Role == schema.Tool {
 				tailStart--
 			}
+			remaining := len(CheckpointUsers(msgs[tailStart:]))
+			userTurns = userTurns[len(userTurns)-remaining:]
+			state.Checkpoint = nil
 			msgs = append([]adk.Message{
 				&schema.Message{Role: schema.System, Content: e.Summary},
 			}, msgs[tailStart:]...)

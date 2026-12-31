@@ -1063,6 +1063,15 @@ export default {
   },
 
   contextCapacity: {
+    checkpoint: 'Summary through turn',
+    retained: 'Original instructions kept',
+    source: 'View original input',
+    pending: 'Open tasks',
+    smaller: 'This model has a smaller window',
+    fixed: 'Current instructions and tools',
+    insufficient: 'These alone may exceed the input limit. Reduce tools or choose a larger window.',
+    available: 'Available for input',
+    switchModel: 'Switch model',
     title: 'Context capacity',
     messages: 'Messages',
     systemTools: 'System tools',

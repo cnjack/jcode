@@ -325,9 +325,10 @@ type Entry struct {
 	// kept verbatim after the summary; replay re-attaches that many entries
 	// from before the compact event. Legacy files lack kept_n (unmarshals to
 	// 0), which replays as "summary only" — the pre-KeptN behaviour.
-	Summary    string `json:"summary,omitempty"`
-	CompactedN int    `json:"compacted_n,omitempty"`
-	KeptN      int    `json:"kept_n,omitempty"`
+	Summary    string             `json:"summary,omitempty"`
+	CompactedN int                `json:"compacted_n,omitempty"`
+	Checkpoint *HistoryCheckpoint `json:"checkpoint,omitempty"`
+	KeptN      int                `json:"kept_n,omitempty"`
 
 	// system_prompt fields
 	EnvInfo string `json:"env_info,omitempty"` // serialized environment snapshot

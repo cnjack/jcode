@@ -44,7 +44,7 @@ func TestClassifyQuotaVsRateLimit(t *testing.T) {
 
 		// Unchanged behavior.
 		{"500", apiErr(500, "Internal Server Error"), ErrCategoryTransient},
-		{"413", apiErr(413, "Payload Too Large"), ErrCategoryContextOverflow},
+		{"413", apiErr(413, "Payload Too Large"), ErrCategoryRequestSize},
 		{"400 context", apiErr(400, "This model's maximum context length is 8192 tokens"), ErrCategoryContextOverflow},
 		{"400 plain", apiErr(400, "Bad Request"), ErrCategoryFatal},
 
