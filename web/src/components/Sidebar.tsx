@@ -28,6 +28,7 @@ import {
   ArchiveBoxIcon,
   ArchiveBoxArrowDownIcon,
   EnvelopeOpenIcon,
+  MagnifyingGlassIcon,
   TrashIcon,
   EllipsisHorizontalIcon,
   ExclamationTriangleIcon,
@@ -639,6 +640,13 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}) {
       <div className="sb-tree-head-fixed shrink-0">
         <div className="sb-tree-head">
           <span className="sb-tree-label">{t('nav.workspace')}</span>
+          {currentSessionId && (
+            <button type="button" aria-label={t('historySource.search')} title={t('historySource.search')}
+              className="ml-auto rounded-[var(--radius-sm)] p-1 text-[var(--color-muted-foreground)] hover:bg-[var(--color-muted)] hover:text-[var(--color-foreground)]"
+              onClick={() => { onNavigate?.(); dispatch(uiActions.setView('chat')); dispatch(uiActions.showHistory(currentSessionId)) }}>
+              <MagnifyingGlassIcon className="h-4 w-4" />
+            </button>
+          )}
           <SidebarFilterMenu filters={filters} projects={projects} onChange={setFilters} />
         </div>
       </div>

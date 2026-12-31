@@ -468,6 +468,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("GET /api/chat/delivery", s.handleDeliveryScope)
 	mux.HandleFunc("GET /api/chat/receipt", s.handleMessageReceipt)
 	mux.HandleFunc("POST /api/stop", s.handleStop)
+	mux.HandleFunc("POST /api/tasks/{id}/sources", s.handleSessionSources)
 	mux.HandleFunc("GET /api/sessions", s.handleListSessions)
 	mux.HandleFunc("GET /api/sessions/{id}", s.handleGetSession)
 	mux.HandleFunc("GET /api/sessions/{id}/delete-impact", s.handleSessionDeleteImpact)

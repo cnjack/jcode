@@ -110,6 +110,7 @@ export function createMockRuntime(opts: MockRuntimeOptions = {}): ChatRuntime & 
           ),
         })
       }),
+    openSource: opts.actions?.openSource,
     editMessage: opts.actions?.editMessage ?? noop('editMessage'),
     resolveApprovalOption:
       opts.actions?.resolveApprovalOption ??

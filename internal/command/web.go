@@ -508,9 +508,13 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 		if taskID != "" && trec != nil {
 			trec.SetUUID(taskID)
 		}
-		if trec != nil {
-			tenv.SessionIDFn = trec.UUID
+		// Local source browsing remains available while a provider needs login.
+		if !excludeInteractive && exec == nil {
+			tenv.SetSessionViewSettings(config.SessionViewSettings(taskCfg))
+		} else {
+			tenv.SetSessionViewSettings(config.SessionViewSettings(nil))
 		}
+		rebindSession := wireSessionCaller(tenv, trec)
 		imageLedger, imageLedgerErr := newImageUsageLedger(trec)
 		if imageLedgerErr != nil {
 			config.Logger().Printf("[image] initialize web usage ledger: %v", imageLedgerErr)
@@ -734,6 +738,10 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 			}
 			all = append(all, tenv.NewBrowserTools()...)
 			all = append(all, tenv.NewComputerTools()...)
+			// Unattended and remote runs do not inherit local interactive history.
+			if !excludeInteractive && !headless && exec == nil {
+				all = append(all, sessionViewTools(tenv, agentCfg)...)
+			}
 			if exec == nil {
 				all = append(all, tenv.NewShowArtifactTool(&tools.ShowArtifactDeps{
 					SessionID:    trec.UUID,
@@ -752,7 +760,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 			return all
 		}
 
-		buildPlanTools := func() []tool.BaseTool {
+		buildPlanTools := func(agentCfg *config.Config, headless bool) []tool.BaseTool {
 			plan := []tool.BaseTool{
 				tenv.NewReadTool(),
 				tenv.NewPlanExecuteTool(),
@@ -768,6 +776,9 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 			// Plan mode gets the read-only browser subset (look, don't change).
 			plan = append(plan, tenv.NewBrowserPlanTools()...)
 			plan = append(plan, tenv.NewComputerPlanTools()...)
+			if !excludeInteractive && !headless && exec == nil {
+				plan = append(plan, sessionViewTools(tenv, agentCfg)...)
+			}
 			if exec == nil {
 				plan = append(plan, tenv.NewShowArtifactTool(&tools.ShowArtifactDeps{
 					SessionID:    trec.UUID,
@@ -851,7 +862,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 			}
 			if planMode {
 				prompt = planPrompt
-				toolList = buildPlanTools()
+				toolList = buildPlanTools(agentCfg, headless)
 			} else {
 				toolList = buildAllTools(cm, agentCfg, false, headless)
 			}
@@ -940,7 +951,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 			toolList := buildAllTools(cm, agentCfg, planMode, false)
 			toolMode := agent.ToolModeNormal
 			if planMode {
-				toolList = buildPlanTools()
+				toolList = buildPlanTools(agentCfg, false)
 				toolMode = agent.ToolModePlan
 			} else if _, ok := config.LoadAgentRoles(taskPwd)[roleName]; roleName != "" && !ok {
 				return web.ToolSearchCounts{}
@@ -1092,7 +1103,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 				total := 0
 				toolList := buildAllTools(cm, currentCfg, planMode, false)
 				if planMode {
-					toolList = buildPlanTools()
+					toolList = buildPlanTools(currentCfg, false)
 				}
 				for _, at := range toolList {
 					total += estimateToolTokens(ctx, at)
@@ -1145,6 +1156,9 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 			// Recorders the engine creates later (lazy create / session switch
 			// in chat.go) get the same title hook as trec above.
 			RecorderInit: func(r *session.Recorder) {
+				if rebindSession != nil {
+					rebindSession(r)
+				}
 				attachTitleRefiner(ctx, r)
 			},
 		}, nil

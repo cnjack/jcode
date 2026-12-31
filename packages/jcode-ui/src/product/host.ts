@@ -53,6 +53,8 @@ export interface UploadedFile {
 }
 
 export interface ProductComposerHost {
+  /** Optional host-provided history picker inside the existing Add menu. */
+  historyPicker?: { label: string; open: () => void; goalConflict?: string }
   /** Optional durable handoff for hosts that support receipts. Returning
    * false leaves the editor and all attachments intact. */
   delivery?: {

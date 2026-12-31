@@ -39,6 +39,7 @@ import {
   ViewfinderCircleIcon,
   PlusIcon,
   PaperClipIcon,
+  ClockIcon,
   XMarkIcon,
   ChevronDownIcon,
   StopIcon,
@@ -586,6 +587,9 @@ export function ChatInput({
 
   // ─── Send / queue ─────────────────────────────────────────────────────────
 
+  const trimmed = input.trim()
+  const goal = !isRunning && ((goalArmed && !!trimmed && !trimmed.startsWith('/')) || trimmed === '/goal' || trimmed.startsWith('/goal '))
+  const goalConflict = goal && host.historyPicker?.goalConflict
   const send = useCallback(async (draft = false) => {
     if (sendDisabled || saving.current) return
     const composerGeneration = composerGenerationRef.current
@@ -594,7 +598,7 @@ export function ChatInput({
     const hasFilesToUpload = pendingFiles.some((item) => !item.path && !item.uploadedPath)
     if (isUploadingFiles) return
     // Local commands retain the host runtime's existing foreground semantics.
-    const goal = !isRunning && ((goalArmed && !!text && !text.startsWith('/')) || text === '/goal' || text.startsWith('/goal '))
+    if (goalConflict && !draft) return
     if (host.delivery && (draft || !goal)) {
       saving.current = true
       setIsUploadingFiles(true)
@@ -698,7 +702,7 @@ export function ChatInput({
     setPendingFiles([])
     setShowSlashMenu(false)
     onSent?.()
-  }, [actions, currentSessionId, draftKey, goalArmed, host.delivery, host.uploadDroppedFile, input, isRunning, isUploadingFiles, onSent, pendingFiles, pendingImages, strings, sendDisabled])
+  }, [actions, currentSessionId, draftKey, goal, goalConflict, host.delivery, host.uploadDroppedFile, input, isRunning, isUploadingFiles, onSent, pendingFiles, pendingImages, strings, sendDisabled])
 
   // ─── Model / mode selection ───────────────────────────────────────────────
 
@@ -1187,7 +1191,7 @@ export function ChatInput({
   })), [isUploadingFiles, pendingFiles])
   const hasFilesToUpload = pendingFiles.some((item) => !item.path && !item.uploadedPath)
   const hasPayload = input.trim().length > 0 || pendingImages.length > 0 || pendingFiles.length > 0
-  const canSend = !sendDisabled && hasPayload && !isUploadingFiles && (!isRunning || !!host.delivery || !hasFilesToUpload)
+  const canSend = !goalConflict && !sendDisabled && hasPayload && !isUploadingFiles && (!isRunning || !!host.delivery || !hasFilesToUpload)
   const showSend = !isRunning || (hasPayload && (!!host.delivery || !hasFilesToUpload))
   const currentModeDef = MODE_DEFS.find((m) => m.value === mode) ?? MODE_DEFS[0]
   // Host-restricted mode list (M20 cloud ceiling): absent ⇒ all four modes.
@@ -1223,6 +1227,7 @@ export function ChatInput({
         </div>
       )}
       {host.delivery?.queue}
+      {goalConflict && <p role="alert" className="px-2 pb-1 text-xs text-[var(--color-muted-foreground)]">{goalConflict}</p>}
       {host.delivery && isRunning && hasPayload && (
         <div className="flex justify-end px-2 pb-1">
           <button type="button" className="text-xs text-[var(--color-muted-foreground)] hover:underline"
@@ -1432,6 +1437,13 @@ export function ChatInput({
                         <span className="ml-auto font-mono text-[10px] text-[var(--color-primary)]">{pendingImages.length + pendingFiles.length}</span>
                       )}
                     </button>
+                    {host.historyPicker && (
+                      <button type="button" role="menuitem" onClick={() => { setShowAddMenu(false); host.historyPicker?.open() }}
+                        className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs text-[var(--color-foreground)] transition-colors hover:bg-[var(--color-muted)]">
+                        <ClockIcon className="h-3.5 w-3.5 shrink-0 text-[var(--color-muted-foreground)]" />
+                        <span>{host.historyPicker.label}</span>
+                      </button>
+                    )}
                     <div className="mx-2 my-1 h-px bg-[var(--color-border)]" aria-hidden="true" />
                     <button
                       type="button"

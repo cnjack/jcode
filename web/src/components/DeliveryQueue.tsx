@@ -12,10 +12,11 @@ function Item({ item, sid, steer, paused }: { item: Outgoing; sid: string; steer
   const [edit, setEdit] = useState(false)
   const [text, setText] = useState(item.text)
   const [files, setFiles] = useState(item.files)
+  const [citation, setCitation] = useState(item.citation)
   const [copied, setCopied] = useState(false)
   const canEdit = editable(item.state)
-  const failed = ['failed', 'missingFile', 'unavailable'].includes(item.state)
-  const count = (item.files?.length ?? 0) + (item.images?.length ?? 0)
+  const failed = ['failed', 'missingFile', 'unavailable', 'sourceUnavailable'].includes(item.state)
+  const count = (item.files?.length ?? 0) + (item.images?.length ?? 0) + Number(!!item.citation)
   const label = item.fallback && item.state === 'waiting' ? 'fallback' : item.state
 
   async function copy() {
@@ -48,7 +49,7 @@ function Item({ item, sid, steer, paused }: { item: Outgoing; sid: string; steer
       </div>
       <div className="flex flex-wrap items-center gap-x-2">
         <span role="status" className={failed ? 'text-[var(--color-destructive)]' : ''}>
-          {t('chat.delivery.' + (paused && !failed && item.state !== 'draft' && canEdit ? 'paused' : label))}
+          {item.state === 'sourceUnavailable' ? t('historySource.stale') : t('chat.delivery.' + (paused && !failed && item.state !== 'draft' && canEdit ? 'paused' : label))}
         </span>
         {steer && !item.fallback && !edit && !count && !item.text.startsWith('/') && ['queued', 'waiting'].includes(item.state) &&
           <button className={link} type="button" onClick={() => outbox.wake(sid, item.id)}>{t('chat.delivery.steer')}</button>}
@@ -64,6 +65,7 @@ function Item({ item, sid, steer, paused }: { item: Outgoing; sid: string; steer
         <div className="mt-1 flex flex-col gap-1">
           <textarea className="w-full rounded-[var(--radius-md)] bg-[var(--color-surface)] p-2 text-[var(--color-foreground)]"
             aria-label={t('common.edit')} rows={3} readOnly={!canEdit} value={text} onChange={e => setText(e.target.value)} />
+          {citation && <button type="button" className={link} disabled={!canEdit} onClick={() => setCitation(undefined)}>{t('historySource.remove')}</button>}
           {files?.map((file, i) => <span key={i} className="truncate" title={file.path || file.name}>{file.name}</span>)}
           {canEdit && !!item.files?.length && <label>
             {t('chat.delivery.replace')}
@@ -72,11 +74,11 @@ function Item({ item, sid, steer, paused }: { item: Outgoing; sid: string; steer
             }} />
           </label>}
           <div className="flex items-center gap-2">
-            {canEdit && <button type="button" className={link} disabled={!text.trim() && !count}
-              onClick={() => void outbox.change(sid, item.id, 'draft', { text: text.trim(), files, images: item.images })}>
+            {canEdit && <button type="button" className={link} disabled={!text.trim() && !files?.length && !item.images?.length}
+              onClick={() => void outbox.change(sid, item.id, 'draft', { text: text.trim(), files, images: item.images, citation })}>
               {t('chat.delivery.saveDraft')}
             </button>}
-            <button type="button" className={action} onClick={() => { setText(item.text); setFiles(item.files); setEdit(false) }}>{t('common.cancel')}</button>
+            <button type="button" className={action} onClick={() => { setText(item.text); setFiles(item.files); setCitation(item.citation); setEdit(false) }}>{t('common.cancel')}</button>
           </div>
         </div>
       )}
@@ -103,13 +105,13 @@ export function DeliveryQueue({ sid, running }: { sid: string; running: boolean 
   const { queues, notices } = useSyncExternalStore(outbox.subscribe, outbox.getSnapshot)
   const current = queues.get(sid)
   const other = Array.from(queues.values()).filter(q => q.sessionId !== sid &&
-    q.items.some(m => ['failed', 'unavailable', 'missingFile', 'draft', 'unknown'].includes(m.state)))
+    q.items.some(m => ['failed', 'unavailable', 'missingFile', 'sourceUnavailable', 'draft', 'unknown'].includes(m.state)))
   const notice = notices.get(sid)
-  if (!current && !notice && !other.length) return null
+  if (!current?.items.length && !notice && !other.length) return null
   return (
     <div className="max-h-[30vh] overflow-y-auto px-1 pb-1 text-xs text-[var(--color-muted-foreground)]">
-      {notice && <div role="status" className="py-1">{t('chat.delivery.' + notice)}</div>}
-      {current && <Queue queue={current} running={running} />}
+      {notice && <div role="status" className="py-1">{t(notice === 'changed' ? 'historySource.changed' : 'chat.delivery.' + notice)}</div>}
+      {!!current?.items.length && <Queue queue={current} running={running} />}
       {other.length > 0 && <details>
         <summary className="cursor-pointer">{t('chat.delivery.other')} ({other.length})</summary>
         {other.map(q => <div key={q.sessionId}><span>{q.sessionId.slice(0, 8)}</span><Queue queue={q} running={false} /></div>)}
