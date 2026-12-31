@@ -342,11 +342,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 	// newChatModel resolves a provider/model into a live chat model + context
 	// limit. Shared because it has no per-task state — each task gets its own
 	// model instance from it.
-	newChatModel := func(prov, mod string) (model.ToolCallingChatModel, int, error) {
-		currentCfg, err := config.LoadConfig()
-		if err != nil {
-			return nil, 0, fmt.Errorf("config error: %w", err)
-		}
+	newChatModelFromConfig := func(currentCfg *config.Config, prov, mod string) (model.ToolCallingChatModel, int, error) {
 		if _, isCloud := cloud.ParseCloudProviderRef(prov); isCloud {
 			resolveCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 			defer cancel()
@@ -388,6 +384,13 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 		}
 		ctxLimit := internalmodel.ResolveContextLimit(registry, currentCfg, prov, mod)
 		return cm, ctxLimit, nil
+	}
+	newChatModel := func(prov, mod string) (model.ToolCallingChatModel, int, error) {
+		currentCfg, err := config.LoadConfig()
+		if err != nil {
+			return nil, 0, fmt.Errorf("config error: %w", err)
+		}
+		return newChatModelFromConfig(currentCfg, prov, mod)
 	}
 
 	// Browser-use manager (extension bridge + managed Chrome), process-wide and
@@ -576,7 +579,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 		// on the remote host — the memory store and session index are keyed to
 		// the local machine, so a remote path would just create a junk scope
 		// and never match any sessions.
-		if exec == nil && !scratch {
+		if exec == nil && !scratch && !excludeInteractive {
 			mempipeline.MaybeStartBackground(taskCfg, taskPwd)
 		}
 
@@ -636,7 +639,11 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 		) []tool.BaseTool {
 			// One factory serves subagent + workflow model overrides (incl.
 			// the "small" alias); fallback is this task's current model.
-			factory := internalmodel.NewModelFactory(agentCfg, cm)
+			newFactory := internalmodel.NewModelFactory
+			if excludeInteractive || headless {
+				newFactory = internalmodel.NewBoundModelFactory
+			}
+			factory := newFactory(agentCfg, cm)
 			factory.SetExternalModelResolver(func(resolveCtx context.Context, provider, modelID string) (*internalmodel.ExternalModel, error) {
 				if _, isCloud := cloud.ParseCloudProviderRef(provider); !isCloud {
 					return nil, nil
@@ -694,7 +701,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 			}
 			if imageGenerationEnabled(
 				agentCfg, planMode, webTaskBillableAllowed(
-					session.SessionToolImageGeneration, exec != nil, excludeInteractive,
+					session.SessionToolImageGeneration, exec != nil, excludeInteractive || headless,
 				),
 			) {
 				if imageTool, imageErr := configuredGenerateImageTool(
@@ -1023,19 +1030,17 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 			return ag, makeErr
 		}
 
-		rebuildForAutomation := func() (*adk.ChatModelAgent, error) {
+		rebuildForAutomation := func(currentCfg *config.Config, activeProvider, activeModel string) (*adk.ChatModelAgent, error) {
 			cmMu.Lock()
-			cm, ctxLimit, roleName := currentCM, currentCtxLimit, currentRole
-			activeProvider, activeModel := currentProvider, currentModel
+			roleName := currentRole
 			cmMu.Unlock()
-			if cm == nil {
-				var modelErr error
-				cm, ctxLimit, modelErr = newChatModel(activeProvider, activeModel)
-				if modelErr != nil {
-					return nil, modelErr
-				}
+			// Use exactly the settings snapshot that passed preflight, even for
+			// the owner's current model. Never mutate the interactive cache.
+			cm, ctxLimit, err := newChatModelFromConfig(currentCfg, activeProvider, activeModel)
+			if err != nil {
+				return nil, err
 			}
-			return makeAgent(cm, ctxLimit, false, true, roleName, activeProvider, activeModel)
+			return makeAgent(cm, ctxLimit, excludeInteractive && startMode.IsPlan(), !excludeInteractive, roleName, activeProvider, activeModel)
 		}
 
 		rebuildForRole := func(
@@ -1120,7 +1125,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 		}
 
 		var ag *adk.ChatModelAgent
-		if !needsSetup {
+		if !needsSetup && !excludeInteractive {
 			var err error
 			ag, err = createAgent(providerName, modelName)
 			if err != nil {

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 
 	"github.com/cloudwego/eino/adk"
+
 	"github.com/cnjack/jcode/internal/artifact"
 	"github.com/cnjack/jcode/internal/automation"
 	"github.com/cnjack/jcode/internal/browser"
@@ -287,7 +288,7 @@ type ServerConfig struct {
 	Agent                *adk.ChatModelAgent
 	CreateAgent          func(providerName, modelName string) (*adk.ChatModelAgent, error)
 	RebuildForMode       func(planMode bool) (*adk.ChatModelAgent, error)
-	RebuildForAutomation func() (*adk.ChatModelAgent, error)
+	RebuildForAutomation automationBuilder
 	RebuildForRole       func(roleName, providerName, modelName string) (*AgentRoleBuild, error)
 	NewEngine            func(taskID, pwd, mode string) (*EngineConfig, error)                                             // factory for new concurrent task engines (local)
 	NewScratchEngine     func(taskID, pwd, mode string) (*EngineConfig, error)                                             // local JCode-managed no-project task factory
@@ -539,6 +540,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("POST /api/remote/save-docker-alias", s.handleRemoteSaveDockerAlias)
 	mux.HandleFunc("GET /api/automations", s.handleListAutomations)
 	mux.HandleFunc("POST /api/automations", s.handleCreateAutomation)
+	mux.HandleFunc("POST /api/automations/preview", s.handlePreviewAutomation)
 	mux.HandleFunc("GET /api/automations/runs", s.handleListAutomationRuns)
 	mux.HandleFunc("GET /api/automations/{id}", s.handleGetAutomation)
 	mux.HandleFunc("PUT /api/automations/{id}", s.handleUpdateAutomation)

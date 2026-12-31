@@ -78,6 +78,24 @@ func (p *ProviderConfig) HasConfiguredChatModels() bool {
 	return p != nil && (len(p.CustomModels) > 0 || len(p.Models) > 0)
 }
 
+// ListsChatModel matches an exact model ID in either persisted config shape.
+func (p *ProviderConfig) ListsChatModel(id string) bool {
+	if p == nil || id == "" {
+		return false
+	}
+	for _, m := range p.CustomModels {
+		if m.ID == id {
+			return true
+		}
+	}
+	for _, m := range p.Models {
+		if m == id {
+			return true
+		}
+	}
+	return false
+}
+
 // ProviderToolPolicy controls a provider-bound capability. Such capabilities
 // are disabled by default: the zero value is intentionally fail-closed.
 type ProviderToolPolicy struct {

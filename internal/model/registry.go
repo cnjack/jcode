@@ -1033,3 +1033,22 @@ func standardEffortOptions() []ReasoningOption {
 		Values: []string{"minimal", "low", "medium", "high"},
 	}}
 }
+
+// ConfiguredChatModel checks exact IDs for unattended routing. Compatibility
+// lookups (prefix/suffix matches) must not resurrect a removed selection.
+func ConfiguredChatModel(cfg *config.Config, provider, id string) bool {
+	pc := cfg.GetProviders()[provider]
+	if pc == nil || id == "" {
+		return false
+	}
+	if pc.ListsChatModel(id) {
+		return true
+	}
+	if p := generatedProviders[provider]; p != nil && p.Models[id] != nil {
+		return true
+	}
+	// A legacy custom endpoint can have only an active model, with no
+	// locally discoverable catalog.
+	active, name := cfg.GetProviderModel()
+	return active == provider && name == id && !pc.HasConfiguredChatModels() && generatedProviders[provider] == nil
+}

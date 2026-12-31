@@ -94,6 +94,7 @@ type Automation struct {
 	Mode           string        `json:"mode"` // approval|plan|full_access
 	Provider       string        `json:"provider,omitempty"`
 	Model          string        `json:"model,omitempty"`
+	FallbackModel  string        `json:"fallback_model,omitempty"`
 	RunInCloud     bool          `json:"run_in_cloud"` // reserved; always false in v1
 	Enabled        bool          `json:"enabled"`
 	Source         string        `json:"source"`
@@ -101,18 +102,39 @@ type Automation struct {
 	UpdatedAt      string        `json:"updated_at"`
 }
 
+// ModelTarget is the non-secret model selection made before an automation
+// turn. A fallback is an explicitly named alternative in the definition.
+type ModelTarget struct {
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Mode     string `json:"mode"`
+	Source   string `json:"source"`
+	Cloud    bool   `json:"cloud,omitempty"`
+}
+
+// Model errors carry stable categories so clients can localize remediation
+// without parsing a provider response or the human-readable message.
+type ModelError struct {
+	Code    string
+	Message string
+}
+
+func (e *ModelError) Error() string { return e.Message }
+
 // RunState is the volatile per-automation scheduler bookkeeping. It persists in
 // ~/.jcode/automation-state.json, written frequently by the scheduler and the
 // run-completion callback — kept apart from Automation so the two write paths
 // don't clobber each other.
 type RunState struct {
-	LastRunAt        string `json:"last_run_at,omitempty"`
-	LastStatus       string `json:"last_status,omitempty"` // running|success|error|interrupted|skipped
-	LastError        string `json:"last_error,omitempty"`
-	LastSessionID    string `json:"last_session_id,omitempty"`
-	NextRunAt        string `json:"next_run_at,omitempty"`
-	LastFiredSlot    string `json:"last_fired_slot,omitempty"` // SlotKey dedup guard (DST fall-back)
-	ConsecutiveFails int    `json:"consecutive_fails,omitempty"`
+	LastTarget       *ModelTarget `json:"last_target,omitempty"`
+	LastRunAt        string       `json:"last_run_at,omitempty"`
+	LastStatus       string       `json:"last_status,omitempty"` // running|success|error|interrupted|skipped
+	LastError        string       `json:"last_error,omitempty"`
+	LastErrorCode    string       `json:"last_error_code,omitempty"`
+	LastSessionID    string       `json:"last_session_id,omitempty"`
+	NextRunAt        string       `json:"next_run_at,omitempty"`
+	LastFiredSlot    string       `json:"last_fired_slot,omitempty"` // SlotKey dedup guard (DST fall-back)
+	ConsecutiveFails int          `json:"consecutive_fails,omitempty"`
 }
 
 // AutoDisableThreshold is the number of consecutive failures (missing project,

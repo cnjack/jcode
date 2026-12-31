@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -9,7 +10,7 @@ import (
 	"github.com/cnjack/jcode/internal/automation"
 	"github.com/cnjack/jcode/internal/config"
 	"github.com/cnjack/jcode/internal/handler"
-	internalmodel "github.com/cnjack/jcode/internal/model"
+	"github.com/cnjack/jcode/internal/model"
 	"github.com/cnjack/jcode/internal/session"
 )
 
@@ -50,10 +51,36 @@ type doneCapture struct {
 }
 
 func (d *doneCapture) OnAgentDone(err error) {
+	// Provider errors can contain response bodies, headers or URLs. Use a
+	// fixed message for both notifications and the persisted run state.
+	err = automationTerminalError(err)
 	d.AgentEventHandler.OnAgentDone(err)
 	select {
 	case d.done <- err:
 	default:
+	}
+}
+
+func automationTerminalError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	}
+	switch model.ClassifyError(err) {
+	case model.ErrCategoryAuth:
+		return &automation.ModelError{Code: "model_auth", Message: "Model authorization failed. Check the selected provider's credentials."}
+	case model.ErrCategoryQuota:
+		return errors.New("model quota exhausted; check the selected provider's plan")
+	case model.ErrCategoryRateLimit:
+		return errors.New("model rate limit reached; try again later")
+	case model.ErrCategoryContextOverflow:
+		return errors.New("context is too long; shorten the prompt or conversation")
+	default:
+		return errors.New("automation failed; check the run and the selected model's availability")
 	}
 }
 
@@ -76,67 +103,45 @@ func (s *Server) runAutomation(ctx context.Context, a *automation.Automation, ki
 
 	mode := automationRunMode(a)
 
-	// Automation runs are unattended, so they must use a headless engine that
-	// drops interactive tools (ask_user). An agent calling ask_user in a run with
-	// no watching client would otherwise block on the WS channel forever, stalling
-	// the run until the liveness ceiling cancels it. Falls back to the regular
-	// local-engine factory when the dedicated headless one isn't wired (setup mode).
-	eng, err := s.buildLocalEngineWith("", a.ProjectPath, mode,
-		func(taskID, pwd, modeStr string) (*EngineConfig, error) {
-			factory := s.newAutomationEngine
-			if factory == nil {
-				factory = s.newEngine
-			}
-			return factory(taskID, pwd, modeStr)
-		})
+	// Construct privately. The normal local engine path also installs the
+	// foreground role and model, which can override the automation choice.
+	factory := s.newAutomationEngine
+	if factory == nil {
+		factory = s.newEngine
+	}
+	ec, err := factory("", a.ProjectPath, mode)
 	if err != nil {
+		return "", fmt.Errorf("prepare automation engine: %w", err)
+	}
+	eng := newEngine(ec)
+	ag, target, err := s.prepareAutomation(a, eng)
+	if err != nil {
+		eng.teardown()
+		return "", err
+	}
+	eng.applyModelSwitch(ag, target.Provider, target.Model)
+	if err := s.registerEngine(eng); err != nil {
+		eng.teardown()
 		return "", err
 	}
 	sid := eng.taskID
 
-	// Provider/model override (otherwise inherits the foreground/startup model).
-	// The "small" alias resolves to config.small_model so recurring mechanical
-	// automations can ride the lightweight model like subagents do; unset or
-	// invalid small_model degrades to inheriting the current model.
-	prov, mdl := a.Provider, a.Model
-	if mdl == internalmodel.SmallModelAlias {
-		smallRef := ""
-		s.cfgMu.Lock()
-		if s.cfg != nil {
-			smallRef = s.cfg.SmallModel
-		}
-		s.cfgMu.Unlock()
-		if sp, sm, err := internalmodel.ParseProviderModel(smallRef); err == nil {
-			prov, mdl = sp, sm
-		} else {
-			config.Logger().Printf("[automation] %s: small model alias unavailable (small_model=%q); inheriting current model", a.ID, smallRef)
-			prov, mdl = "", ""
-		}
-	}
-	if prov != "" && eng.createAgent != nil {
-		_, curMdl, _ := eng.modelSnapshot()
-		if mdl == "" {
-			mdl = curMdl
-		}
-		eng.rebuildMu.Lock()
-		if ag, agErr := eng.createAgent(prov, mdl); agErr == nil {
-			eng.applyModelSwitch(ag, prov, mdl)
-		}
-		eng.rebuildMu.Unlock()
-	}
-
-	// Wrap the event handler to capture the run's terminal error without
-	// disturbing the existing notifier chain.
 	done := make(chan error, 1)
 	eng.emu.Lock()
-	eng.eventHandler = &doneCapture{AgentEventHandler: eng.eventHandler, done: done}
+	baseHandler := eng.eventHandler
 	eng.emu.Unlock()
-
+	if baseHandler == nil {
+		s.deleteEngine(sid)
+		return sid, errors.New("automation handler is unavailable")
+	}
 	if !s.tryStartEngine(eng) {
 		s.deleteEngine(sid)
 		return sid, fmt.Errorf("engine busy")
 	}
-	if _, err := s.submitMessage(eng, a.Prompt, mode, "automation", sid, nil); err != nil {
+	if _, err := s.submitMessageWithOptions(eng, a.Prompt, mode, "automation", sid, nil, submitMessageOptions{
+		Agent: ag, EventHandler: &doneCapture{AgentEventHandler: baseHandler, done: done},
+		Model: config.ModelRef{Provider: target.Provider, Model: target.Model},
+	}); err != nil {
 		s.deleteEngine(sid)
 		return sid, err
 	}
@@ -234,14 +239,9 @@ func (s *Server) runConversationAutomation(
 			eng.running.Store(false)
 		}
 	}()
-	if eng.rebuildForAutomation == nil {
-		return "", fmt.Errorf("conversation automation agent is unavailable")
-	}
-	eng.rebuildMu.Lock()
-	automationAgent, err := eng.rebuildForAutomation()
-	eng.rebuildMu.Unlock()
+	automationAgent, target, err := s.prepareAutomation(a, eng)
 	if err != nil {
-		return "", fmt.Errorf("build conversation automation agent: %w", err)
+		return "", err
 	}
 
 	done := make(chan error, 1)
@@ -259,7 +259,8 @@ func (s *Server) runConversationAutomation(
 		"automation",
 		a.OwnerSessionID,
 		nil,
-		submitMessageOptions{Agent: automationAgent, EventHandler: capture},
+		submitMessageOptions{Agent: automationAgent, EventHandler: capture,
+			Model: config.ModelRef{Provider: target.Provider, Model: target.Model}},
 	)
 	if err != nil {
 		return sid, err
@@ -294,7 +295,7 @@ func conversationAutomationPrompt(a *automation.Automation, kind string) string 
 
 func automationRunMode(a *automation.Automation) string {
 	mode := a.Mode
-	if a.Trigger.Type == automation.TriggerSchedule || a.Trigger.Type == automation.TriggerOnce || mode == "" {
+	if a.ContextPolicy == automation.ContextConversation || a.Trigger.Type == automation.TriggerSchedule || a.Trigger.Type == automation.TriggerOnce || mode == "" {
 		return "full_access" // headless: Ask/Plan would block forever on approvals
 	}
 	return mode

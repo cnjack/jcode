@@ -42,6 +42,14 @@ func ValidateAutomation(a *Automation) error {
 	if a.Mode != "" && !validModes[a.Mode] {
 		return fmt.Errorf("invalid mode %q (want approval|plan|full_access)", a.Mode)
 	}
+	if a.FallbackModel != "" {
+		p, m, ok := strings.Cut(a.FallbackModel, "/")
+		if !ok || strings.TrimSpace(p) == "" || strings.TrimSpace(m) == "" ||
+			strings.TrimSpace(a.Provider) == "" || strings.TrimSpace(a.Model) == "" ||
+			(a.Provider == p && a.Model == m) {
+			return fmt.Errorf("a fallback requires a pinned model and a different provider/model selection")
+		}
+	}
 	if err := validateProjectPath(a.ProjectPath); err != nil {
 		return err
 	}

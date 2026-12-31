@@ -1,7 +1,7 @@
 // API client for jcode backend — ported from web/src/composables/api.ts.
 import type { ModelsResponse, AgentMode, CustomAgentInfo, ExecResponse, DiffResponse, WorkspaceInfo, GitBranchesResponse, GitCheckoutResponse, TaskItem, TaskMetaPatch, ProjectInfo, MCPListResponse, MCPServerRequest, MCPLoginStatus, BrowseResponse, SSHListResponse, SkillInfo, SlashCommandInfo, TodoItem, Goal, SessionItem, SessionEntry, FileItem, SetupProvider, SetupModel, ProviderDetail, ProviderAdvanced, ProviderToolPolicy, ImageEndpointConfig, CustomModelDetail, ValidateResult, CatalogModel, ModelStateResponse, ChatImage, AskUserAnswer, AskUserRequestData, ApprovalRequestData, RemoteConnectRequest, RemoteConnectResponse, RemoteListDirResponse, RemoteBindResponse, DockerContainersResponse, UsageStats, TaskStats, TokenUpdateData, ApprovalReviewConfig, ApprovalReviewConfigResponse, ArtifactRecord, ArtifactShareResult, ArtifactShareSummary, SessionActivationResponse, WorkspaceKind } from './types'
 import type { AuthMethod, ProviderAuthBinding, ProviderAuthFlow, ProviderAuthPollResult, ProviderAuthStatus } from './types'
-import type { AutomationItem, AutomationRun, AutomationTemplate, AutomationCreate, Automation } from './automation'
+import type { AutomationItem, AutomationRun, AutomationTemplate, AutomationCreate, Automation, AutomationTarget } from './automation'
 import { apiBase } from './apiBase'
 import { getAuthToken, notifyAuthExpired } from './authToken'
 
@@ -595,6 +595,8 @@ export const api = {
 
   // Automations
   automations: () => request<AutomationItem[]>('/api/automations'),
+  automationPreview: (data: AutomationCreate) =>
+    request<AutomationTarget>('/api/automations/preview', { method: 'POST', body: JSON.stringify(data) }),
   automationCreate: (data: AutomationCreate) =>
     request<AutomationItem>('/api/automations', { method: 'POST', body: JSON.stringify(data) }),
   automationUpdate: (id: string, data: Partial<Automation>) =>

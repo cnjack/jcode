@@ -2,6 +2,7 @@ package automation
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -253,6 +254,7 @@ func (s *Scheduler) skipAndMaybeDisable(a *Automation, reason string) {
 	// a concurrent successful run can't reset ConsecutiveFails between them.
 	_, _ = s.store.UpdateStateAndMaybeDisable(a.ID, func(rs *RunState) {
 		rs.LastStatus = StatusSkipped
+		rs.LastErrorCode = ""
 		rs.LastError = reason
 		rs.LastRunAt = nowFunc().Format(time.RFC3339)
 		rs.ConsecutiveFails++
@@ -294,6 +296,11 @@ func ExecuteRun(ctx context.Context, store *Store, runner Runner, a *Automation,
 	}
 
 	sessionID, err := safeStartRun(ctx, runner, a, kind)
+	var targetErr *ModelError
+	var errorCode string
+	if errors.As(err, &targetErr) {
+		errorCode = targetErr.Code
+	}
 
 	if err != nil && kind == KindScheduled {
 		// Scheduled failure: increment ConsecutiveFails and auto-disable past the
@@ -302,6 +309,7 @@ func ExecuteRun(ctx context.Context, store *Store, runner Runner, a *Automation,
 		_, _ = store.UpdateStateAndMaybeDisable(a.ID, func(rs *RunState) {
 			rs.LastSessionID = sessionID
 			rs.LastStatus = StatusError
+			rs.LastErrorCode = errorCode
 			rs.LastError = truncate(err.Error(), 300)
 			rs.ConsecutiveFails++
 		})
@@ -310,6 +318,7 @@ func ExecuteRun(ctx context.Context, store *Store, runner Runner, a *Automation,
 
 	_ = store.UpdateState(a.ID, func(rs *RunState) {
 		rs.LastSessionID = sessionID
+		rs.LastErrorCode = errorCode
 		if err != nil {
 			// Manual failure: record the error but never auto-disable (manual runs
 			// don't increment the failure counter).

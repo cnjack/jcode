@@ -168,6 +168,7 @@ func (s *Server) handleUpdateAutomation(w http.ResponseWriter, r *http.Request) 
 		Mode           *string             `json:"mode"`
 		Provider       *string             `json:"provider"`
 		Model          *string             `json:"model"`
+		FallbackModel  *string             `json:"fallback_model"`
 		Enabled        *bool               `json:"enabled"`
 		OwnerSessionID *string             `json:"owner_session_id"`
 	}
@@ -238,11 +239,18 @@ func (s *Server) handleUpdateAutomation(w http.ResponseWriter, r *http.Request) 
 		if req.Mode != nil {
 			a.Mode = *req.Mode
 		}
+		prevProvider, prevModel := a.Provider, a.Model
 		if req.Provider != nil {
 			a.Provider = *req.Provider
 		}
 		if req.Model != nil {
 			a.Model = *req.Model
+		}
+		if req.FallbackModel != nil {
+			a.FallbackModel = *req.FallbackModel
+		} else if prevProvider != a.Provider || prevModel != a.Model {
+			// An old client changing a pin cannot implicitly grant an old fallback.
+			a.FallbackModel = ""
 		}
 		if req.Enabled != nil {
 			a.Enabled = *req.Enabled
@@ -333,6 +341,8 @@ func (s *Server) handleAutomationTemplates(w http.ResponseWriter, r *http.Reques
 
 // automationRun is one entry in "Recent runs".
 type automationRun struct {
+	Provider       string `json:"provider,omitempty"`
+	Model          string `json:"model,omitempty"`
 	SessionID      string `json:"session_id"`
 	AutomationID   string `json:"automation_id"`
 	Title          string `json:"title"`
@@ -375,6 +385,8 @@ func (s *Server) handleListAutomationRuns(w http.ResponseWriter, r *http.Request
 				continue
 			}
 			runs = append(runs, automationRun{
+				Provider:       m.Provider,
+				Model:          m.Model,
 				SessionID:      m.UUID,
 				AutomationID:   m.AutomationID,
 				Title:          m.Title,

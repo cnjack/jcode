@@ -110,10 +110,11 @@ func Run(
 	// cancellation, or a model error — so a turn that already made billable calls
 	// before stopping is not dropped from the usage log. recordUsageTurn is
 	// nil-tracker and zero-delta guarded, so a no-op turn records nothing.
-	defer recordUsageTurn(tokenUsage, startSnap, rec)
+	turnModel, _ := ctx.Value(turnModelKey{}).(config.ModelRef)
+	defer recordUsageTurn(tokenUsage, startSnap, rec, turnModel.Model)
 	// Resolve the context limit once (config + registry lookup) and reuse it for
 	// every live update below.
-	ctxLimit := modelContextLimit()
+	ctxLimit := modelContextLimit(turnModel)
 	// Real-time token display: push a fresh snapshot after every LLM call (not
 	// just at turn end) so the UI's context indicator ticks up live during a run.
 	if tokenUsage != nil {
@@ -968,20 +969,30 @@ func buildTokenUsage(tracker *internalmodel.TokenUsage, ctxLimit int) handler.To
 	return tu
 }
 
-func modelContextLimit() int {
+type turnModelKey struct{}
+
+// WithTurnModel attributes a one-turn override without changing the owner's
+// recorder or the model used by its next interactive message.
+func WithTurnModel(ctx context.Context, ref config.ModelRef) context.Context {
+	return context.WithValue(ctx, turnModelKey{}, ref)
+}
+
+func modelContextLimit(ref config.ModelRef) int {
 	cfg, err := config.LoadConfig()
 	if err != nil {
 		return 0
 	}
-	provider, modelName := cfg.GetProviderModel()
+	if ref.Model == "" {
+		ref.Provider, ref.Model = cfg.GetProviderModel()
+	}
 	registry := internalmodel.NewModelRegistryWithConfig(cfg)
-	return internalmodel.ResolveContextLimit(registry, cfg, provider, modelName)
+	return internalmodel.ResolveContextLimit(registry, cfg, ref.Provider, ref.Model)
 }
 
 // recordUsageTurn appends this turn's token delta (cumulative-now minus the
 // start-of-turn snapshot) to the global usage log. Best-effort: a nil tracker,
 // an empty delta, or a write error never affects the run.
-func recordUsageTurn(tracker *internalmodel.TokenUsage, start internalmodel.TokenUsageDetail, rec *session.Recorder) {
+func recordUsageTurn(tracker *internalmodel.TokenUsage, start internalmodel.TokenUsageDetail, rec *session.Recorder, turnModel string) {
 	if tracker == nil {
 		return
 	}
@@ -1005,6 +1016,9 @@ func recordUsageTurn(tracker *internalmodel.TokenUsage, start internalmodel.Toke
 		ev.Session = rec.UUID()
 		ev.Project = rec.Project()
 		ev.Model = rec.Model()
+	}
+	if turnModel != "" {
+		ev.Model = turnModel
 	}
 	usage.RecordEvent(ev)
 }
