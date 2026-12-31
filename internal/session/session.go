@@ -1637,6 +1637,9 @@ func (r *Recorder) writeEntryLocked(e Entry) error {
 	if err := r.ensureFile(); err != nil {
 		return err
 	}
+	if e.Receipt != nil {
+		return r.writeReceiptLocked(data, e.Timestamp, r.file.Sync)
+	}
 	// Flush buffered system prompt before the first real entry.
 	if r.pendingSystemPrompt != "" {
 		sp := Entry{

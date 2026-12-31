@@ -271,7 +271,7 @@ export const api = {
     requestVoid(`/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/reveal`, 'POST'),
   deliveryScope: () => request<{ scope: string }>('/api/chat/delivery', { cache: 'no-store' }),
   receipt: (sessionId: string, id: string) =>
-    request<{ scope: string; status: 'missing' | 'received'; ready: boolean; steered: boolean }>(
+    request<{ scope: string; receipt_key?: string; status: 'missing' | 'received'; ready: boolean; steered: boolean }>(
       '/api/chat/receipt?' + new URLSearchParams({ session_id: sessionId, message_id: id }), { cache: 'no-store' },
     ),
   chat: (message: string, mode?: AgentMode, sessionId?: string, images?: ChatImage[],

@@ -814,3 +814,51 @@ describe('durable composer handoff', () => {
     expect(textarea(renderComposer(host).container).value).toBe('')
   })
 })
+
+describe('delivery snapshots', () => {
+  it('awaits local persistence for non-goal slash commands even when Goal is armed', async () => {
+    const submit = vi.fn().mockResolvedValue(false)
+    const host = makeHost({ goalArmed: true, delivery: { scope: 'a', submit, queue: null, hasNext: false, saveDraftLabel: 'Draft' } })
+    const { container } = renderComposer(host)
+    const input = textarea(container)
+    fireEvent.change(input, { target: { value: '/review file' } })
+    fireEvent.click(screen.getByLabelText('Send'))
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce())
+    expect(input.value).toBe('/review file')
+  })
+
+  it('does not erase a later draft when an older submission settles after navigation', async () => {
+    const task = deferred<boolean>()
+    const delivery = { scope: 'a', submit: () => task.promise, queue: null, hasNext: false, saveDraftLabel: 'Draft' }
+    const host = makeHost({ delivery })
+    const view = renderComposer(host)
+    const go = (sessionId: string) => view.rerender(
+      <RuntimeProvider runtime={view.runtime}><ChatInput host={{ ...host, sessionId }} /></RuntimeProvider>,
+    )
+    const input = textarea(view.container)
+    fireEvent.change(input, { target: { value: 'sent' } })
+    fireEvent.click(screen.getByLabelText('Send'))
+    go('s2')
+    go('s1')
+    fireEvent.change(input, { target: { value: 'replacement' } })
+    go('s2')
+    await act(async () => task.resolve(true))
+    go('s1')
+    expect(input.value).toBe('replacement')
+  })
+
+  it('keeps the image whose read finishes during an outstanding submit', async () => {
+    const task = deferred<boolean>()
+    const delivery = { scope: 'a', submit: () => task.promise, queue: null, hasNext: false, saveDraftLabel: 'Draft' }
+    const { container } = renderComposer(makeHost({ delivery }))
+    const input = textarea(container)
+    fireEvent.change(input, { target: { value: 'text' } })
+    const file = new File(['image'], 'one.png', { type: 'image/png' })
+    fireEvent.change(container.querySelector('input[type="file"]')!, { target: { files: [file] } })
+    fireEvent.click(screen.getByLabelText('Send'))
+    await waitFor(() => expect(container.querySelector('.jcode-attachment-list')?.getAttribute('data-count')).toBe('1'))
+    await act(async () => task.resolve(true))
+    expect(input.value).toBe('')
+    expect(container.querySelector('.jcode-attachment-list')?.getAttribute('data-count')).toBe('1')
+  })
+})

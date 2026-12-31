@@ -21,3 +21,9 @@ A receipt and the corresponding user entry occupy one journal line. An OS-backed
 ## Regression checks
 
 Run the package and Web Vitest suites, then run `go test -race ./internal/session ./internal/runner ./internal/web -run 'Delivery|Receipt|Steer|Inbox|Supplement'` with isolated HOME. For manual verification, delay the completion notifier, submit a follow-up with an attachment, switch sessions and reload while paused. Resume once. Drop one HTTP acknowledgement after the server has persisted the message and compare the journal and provider request count. Offer a supplement during a multi-tool turn. Check its user role and position in the next request and after replay. Repeat without a next tool boundary to check fallback.
+
+## Failure boundaries
+
+The recorder publishes the installation ID using an exclusive link to a fully synced file. On a failed journal sync it rolls back the new user row and buffered system prompt while holding the session locks. It refuses to truncate if another writer changed the expected file length. The HTTP receipt check, WebSocket echo and history replay expose the same opaque row key. If the echo was also lost, the active view fetches the original transcript to recover message order. A receipt for a rewound row does not recreate the text.
+
+An inconclusive receipt check keeps editing and deletion disabled for that item. A pending send blocks deletion until the outcome is known. The server independently rejects late submissions to deleted conversations. Retrying an expired upload uses the saved browser file again. A native attachment has no browser copy and needs a readable source path.

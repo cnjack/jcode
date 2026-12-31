@@ -101,3 +101,52 @@ func TestDeliveryPreservesLegacyClients(t *testing.T) {
 		t.Fatal("legacy append lost")
 	}
 }
+
+func TestDeliveryIdentityConcurrentPublish(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	results := make(chan string, 16)
+	for range cap(results) {
+		go func() {
+			s := &Server{}
+			identity, err := s.deliveryScope()
+			if err != nil {
+				t.Errorf("new identity: %v", err)
+			}
+			results <- identity
+		}()
+	}
+	first := <-results
+	for range cap(results) - 1 {
+		if got := <-results; got == "" || got != first {
+			t.Fatalf("inconsistent identity %q", got)
+		}
+	}
+}
+
+func TestDeliveryCannotReviveDeletedActiveSession(t *testing.T) {
+	s := stubFactoryServer(t)
+	scope, err := s.deliveryScope()
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := s.buildLocalEngine("task-deleted", t.TempDir(), "build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.setActiveEngine(eng)
+	eng.recorder.RecordUser("before")
+	id := eng.taskID
+	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+id, nil)
+	req.SetPathValue("id", id)
+	w := httptest.NewRecorder()
+	s.handleDeleteSession(w, req)
+	if w.Code != 200 {
+		t.Fatalf("delete: %s", w.Body)
+	}
+	data, _ := json.Marshal(chatRequest{SessionID: id, Scope: scope, MessageID: "late", Message: "do not revive"})
+	w = httptest.NewRecorder()
+	s.handleChat(w, httptest.NewRequest(http.MethodPost, "/api/chat", bytes.NewReader(data)))
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "unavailable") || eng.running.Load() {
+		t.Fatalf("resurrected: %d %s", w.Code, w.Body)
+	}
+}

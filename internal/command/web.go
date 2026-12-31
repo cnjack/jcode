@@ -1349,15 +1349,13 @@ func startWebServer(runtime webServerRuntime) error {
 	return nil
 }
 
-// webContextHandlers inserts a pending supplement into model state before the
-// context budget is evaluated. Approval still runs inside the entire chain.
+// A Tool message must still be the tail when the budget checks screenshot
+// lifetime and aggregate size. Insert the user supplement after that pass.
+// Approval remains inside the entire chain.
 func webContextHandlers(ctx context.Context, cm model.ToolCallingChatModel, ttok *internalmodel.TokenUsage,
 	ctxLimit int, compactThreshold float64, transcriptPath, reductionRoot string, interactive bool,
 ) []adk.ChatModelAgentMiddleware {
 	var handlers []adk.ChatModelAgentMiddleware
-	if interactive {
-		handlers = append(handlers, runner.NewSteeringMiddleware())
-	}
 
 	summMw, err := summarization.New(ctx, &summarization.Config{
 		Model: cm,
@@ -1387,5 +1385,8 @@ func webContextHandlers(ctx context.Context, cm model.ToolCallingChatModel, ttok
 	// truncation runs first.
 	handlers = append(handlers, agent.NewTurnToolResultBudgetMiddleware(0))
 
+	if interactive {
+		handlers = append(handlers, runner.NewSteeringMiddleware())
+	}
 	return handlers
 }

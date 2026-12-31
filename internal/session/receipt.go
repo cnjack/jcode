@@ -108,3 +108,39 @@ func lookupMessageReceipt(sessionID, key string) (*MessageReceipt, error) {
 		}
 	}
 }
+
+// writeReceiptLocked appends the pending prompt and receipt in one write.
+// The caller holds both the recorder and cross-process session locks. A
+// failed sync must not leave a receipt that suppresses the next real attempt.
+func (r *Recorder) writeReceiptLocked(row []byte, timestamp string, syncFile func() error) error {
+	if r.pendingSystemPrompt != "" {
+		sp, err := json.Marshal(Entry{Type: EntrySystemPrompt, Content: r.pendingSystemPrompt, EnvInfo: r.pendingEnvInfo, Timestamp: timestamp})
+		if err != nil {
+			return err
+		}
+		row = append(append(sp, '\n'), row...)
+	}
+	start, err := r.file.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	n, err := r.file.Write(append(row, '\n'))
+	if err == nil {
+		err = syncFile()
+	}
+	if err == nil {
+		r.pendingSystemPrompt = ""
+		r.pendingEnvInfo = ""
+		return nil
+	}
+	// Never remove bytes written by a different process.
+	info, statErr := r.file.Stat()
+	if statErr != nil || info.Size() != start+int64(n) {
+		return errors.Join(err, statErr, errors.New("session changed during failed append"))
+	}
+	if truncateErr := r.file.Truncate(start); truncateErr != nil {
+		return errors.Join(err, truncateErr)
+	}
+	_, seekErr := r.file.Seek(0, io.SeekEnd)
+	return errors.Join(err, seekErr, r.file.Sync())
+}

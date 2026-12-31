@@ -313,7 +313,7 @@ export function createWSHandlers(
         ? outbox.getSnapshot().queues.get(sid)?.items.find(m => m.id === d.message_id)?.images
         : undefined
       dispatch(chatActions.addMessage({
-        ...(d.message_id ? { id: d.message_id } : {}),
+        ...(d.message_id ? { id: d.receipt_key || d.message_id } : {}),
         role: 'user', content: d.content, source: d.source, images,
       }))
       dispatch(chatActions.setRunning(true))

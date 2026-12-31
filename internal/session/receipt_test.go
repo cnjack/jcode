@@ -81,3 +81,28 @@ func TestReceiptUncertainJournalFailsClosed(t *testing.T) {
 		t.Fatal("accepted invalid session")
 	}
 }
+
+func TestReceiptSyncFailureCanRetry(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	rec, _ := NewRecorder(t.TempDir(), "p", "m")
+	defer rec.Close()
+	if err := rec.ensureFile(); err != nil {
+		t.Fatal(err)
+	}
+	rec.pendingSystemPrompt = "instruction"
+	disk := errors.New("sync failure")
+	row := []byte(`{"receipt":{"key":"msg","digest":"hash"},"type":"user","content":"first"}`)
+	if err := rec.writeReceiptLocked(row, "", func() error { return disk }); !errors.Is(err, disk) {
+		t.Fatalf("bad sync result %v", err)
+	}
+	if r, err := LookupMessageReceipt(rec.UUID(), "msg"); r != nil || err != nil {
+		t.Fatalf("false receipt %+v %v", r, err)
+	}
+	if err := rec.RecordUserOnce(MessageReceipt{Key: "msg", Digest: "hash"}, "first"); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := LoadSession(rec.UUID())
+	if err != nil || len(entries) != 3 || entries[1].Content != "instruction" || entries[2].Content != "first" {
+		t.Fatalf("failed rollback: %#v %v", entries, err)
+	}
+}

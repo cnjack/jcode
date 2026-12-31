@@ -39,7 +39,7 @@ export class Outbox {
   private generation = 0
   private channel?: BroadcastChannel
   private startup?: Promise<void>
-  onAccepted?: (sessionId: string, message: Outgoing, content: string, live: boolean) => void
+  onAccepted?: (sessionId: string, message: Outgoing, content: string, live: boolean, key: string) => void
 
   constructor(private db: OutboxStore, private transport: Transport) {}
 
@@ -139,12 +139,25 @@ export class Outbox {
   }
 
   async pause(sid: string, paused: boolean) {
-    await this.update(sid, q => { q.paused = paused })
-    if (!paused) this.wake(sid)
+    const row = await this.update(sid, q => { q.paused = paused })
+    if (row && !paused) this.wake(sid)
+    return !!row
+  }
+
+  // A send is claimed in the same IndexedDB transaction as the state
+  // change. Never race a pending POST or an uncertain receipt with DELETE.
+  async prepareDelete(sid: string) {
+    let result: 'busy' | 'paused' | 'ready' = 'busy'
+    const row = await this.update(sid, q => {
+      if (q.items.some(item => !editable(item.state))) return
+      result = q.paused ? 'paused' : 'ready'
+      q.paused = true
+    })
+    return row ? result as 'busy' | 'paused' | 'ready' : 'storage'
   }
 
   async clear(sid: string) {
-    await this.update(sid, q => { q.items = [] })
+    return !!await this.update(sid, q => { q.items = [] })
   }
 
   async change(sid: string, id: string, action: 'retry' | 'remove' | 'draft', replacement?: LocalMessage) {
@@ -211,12 +224,18 @@ export class Outbox {
       const item = first(row)
       if (item?.id !== id) return
       item.state = state
+      if (state === 'missingFile') {
+        for (const attachment of item.files ?? []) {
+          if (attachment.file) delete attachment.path
+        }
+      }
       if (fallback) item.fallback = true
     }, scope)
     let content = head.text
+    let receiptKey = id
     const accept = async (steered: boolean, live: boolean) => {
       if (scope !== this.snapshot.scope) return
-      this.onAccepted?.(sid, head, content, live)
+      this.onAccepted?.(sid, head, content, live, receiptKey)
       const row = await this.update(sid, queue => {
         queue.items = queue.items.filter(m => m.id !== id)
       }, scope)
@@ -235,6 +254,7 @@ export class Outbox {
         this.stop()
         return
       }
+      receiptKey = receipt.receipt_key || id
       if (receipt.status === 'received') return await accept(receipt.steered, false)
       if (receipt.status !== 'missing') throw new Error('Unrecognized receipt')
       if (q?.paused || (!steer && !receipt.ready)) {
@@ -287,11 +307,16 @@ export class Outbox {
           this.stop()
           return
         }
+        if (!posting && pending) {
+          await transition('unknown', steer)
+          this.reconcile(sid)
+          return
+        }
         if (posting && (error.status ?? 0) >= 500) {
           // Intermediaries can return 5xx after forwarding the request.
           // Check once before exposing a definitive failure to edit.
           const status = await this.transport.receipt(sid, id).catch(() => undefined)
-          if (!status || status.scope !== scope) {
+          if (!status || status.scope !== scope || !['missing', 'received'].includes(status.status)) {
             await transition('unknown', steer)
             this.reconcile(sid)
             return

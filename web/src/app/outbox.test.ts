@@ -188,3 +188,74 @@ describe('durable task outbox', () => {
     expect(a.chat).not.toHaveBeenCalled()
   })
 })
+
+describe('delivery acknowledgement and removal races', () => {
+  it('keeps a lost POST protected when the next receipt query itself fails', async () => {
+    const a = fixture()
+    a.chat.mockRejectedValueOnce(new TypeError('lost'))
+    await a.box.enqueue(sid, { text: 'check first' })
+    await wait(() => expect(a.head()?.state).toBe('unknown'))
+    const id = a.head()!.id
+    a.receipt.mockRejectedValueOnce(failure(503, 'unavailable'))
+    a.box.reconnect()
+    await wait(() => expect(a.receipt).toHaveBeenCalledTimes(2))
+    await a.box.change(sid, id, 'remove')
+    expect(a.head()?.id).toBe(id)
+    expect(a.chat).toHaveBeenCalledTimes(1)
+  })
+
+  it('blocks deletion while a POST owns the head even in another tab', async () => {
+    const a = fixture()
+    let done!: (result: typeof accepted) => void
+    a.chat.mockImplementationOnce(() => new Promise(resolve => { done = resolve }))
+    await a.box.enqueue(sid, { text: 'busy' })
+    await wait(() => expect(a.chat).toHaveBeenCalledTimes(1))
+    expect(await a.box.prepareDelete(sid)).toBe('busy')
+    expect(a.head()?.state).toBe('sending')
+    done(accepted)
+    await wait(() => expect(a.head()).toBeUndefined())
+    await a.box.enqueue(sid, { text: 'draft' }, true)
+    const b = fixture(a.db)
+    await b.box.start()
+    expect(await b.box.prepareDelete(sid)).toBe('ready')
+    expect(await a.box.prepareDelete(sid)).toBe('paused')
+    expect(await b.box.clear(sid)).toBe(true)
+    expect(b.head()).toBeUndefined()
+  })
+
+  it('does not report successful pause or deletion on a failed local write', async () => {
+    const a = fixture()
+    await a.box.enqueue(sid, { text: 'draft' }, true)
+    vi.spyOn(a.db, 'update').mockRejectedValue(new Error('quota'))
+    expect(await a.box.pause(sid, true)).toBe(false)
+    expect(await a.box.prepareDelete(sid)).toBe('storage')
+    expect(await a.box.clear(sid)).toBe(false)
+    expect(a.head()?.text).toBe('draft')
+  })
+
+  it('uploads a retained file again after expiry but keeps native references', async () => {
+    const a = fixture()
+    a.chat.mockRejectedValueOnce(failure(409, 'attachment_missing'))
+    await a.box.enqueue(sid, { text: 'files', files: [
+      { name: 'browser', file: new File(['text'], 'browser'), path: '/old' },
+      { name: 'native', path: '/native' },
+    ] })
+    await wait(() => expect(a.head()?.state).toBe('missingFile'))
+    expect(a.head()?.files?.map(f => f.path)).toEqual([undefined, '/native'])
+    await a.box.change(sid, a.head()!.id, 'retry')
+    await wait(() => expect(a.head()).toBeUndefined())
+    expect(a.uploadTaskFile).toHaveBeenCalledTimes(1)
+    expect(a.chat).toHaveBeenLastCalledWith(expect.stringContaining('/files/test'), undefined, sid, undefined,
+      expect.objectContaining({ files: ['/files/test', '/native'] }))
+  })
+
+  it('returns the server row identity even when only receipt recovery succeeds', async () => {
+    const a = fixture()
+    a.box.onAccepted = vi.fn()
+    a.receipt.mockResolvedValue({ ...missing, status: 'received', ...{ receipt_key: 'stable' } })
+    await a.box.enqueue(sid, { text: 'exactly once' })
+    await wait(() => expect(a.head()).toBeUndefined())
+    expect(a.box.onAccepted).toHaveBeenCalledWith(sid, expect.anything(), 'exactly once', false, 'stable')
+    expect(a.chat).not.toHaveBeenCalled()
+  })
+})

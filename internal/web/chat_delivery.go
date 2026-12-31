@@ -45,22 +45,27 @@ func (s *Server) deliveryScope() (string, error) {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			return "", err
 		}
-		f, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		switch {
-		case openErr == nil:
-			data = []byte(uuid.NewString())
-			_, err = f.Write(data)
-			if err == nil {
-				err = f.Sync()
-			}
-			if closeErr := f.Close(); err == nil {
-				err = closeErr
-			}
-		case errors.Is(openErr, os.ErrExist):
-			data, err = os.ReadFile(path)
-		default:
-			return "", openErr
+		// Link a complete, synced private file without replacing a concurrent
+		// winner. A crash before publication cannot poison the stable path.
+		tmp, createErr := os.CreateTemp(filepath.Dir(path), ".delivery-*")
+		if createErr != nil {
+			return "", createErr
 		}
+		defer func() { _ = os.Remove(tmp.Name()) }()
+		_, err = tmp.WriteString(uuid.NewString())
+		if err == nil {
+			err = tmp.Sync()
+		}
+		if closeErr := tmp.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return "", err
+		}
+		if err = os.Link(tmp.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		data, err = os.ReadFile(path)
 	}
 	if err != nil {
 		return "", err
@@ -106,7 +111,8 @@ func (s *Server) handleMessageReceipt(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "delivery identity unavailable"})
 		return
 	}
-	entry, err := session.LookupMessageReceipt(sid, messageKey(scope, sid, id))
+	key := messageKey(scope, sid, id)
+	entry, err := session.LookupMessageReceipt(sid, key)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "receipt unavailable"})
 		return
@@ -117,7 +123,7 @@ func (s *Server) handleMessageReceipt(w http.ResponseWriter, r *http.Request) {
 		status = "received"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"scope": scope, "status": status, "ready": eng == nil || !eng.running.Load(),
+		"scope": scope, "status": status, "receipt_key": key, "ready": eng == nil || !eng.running.Load(),
 		"steered": entry != nil && entry.Steered,
 	})
 }

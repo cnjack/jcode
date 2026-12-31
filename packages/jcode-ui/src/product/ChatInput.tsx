@@ -371,10 +371,10 @@ export function ChatInput({
   const containerRef = useRef<HTMLDivElement>(null)
   const dragDepthRef = useRef(0)
   const currentSessionRef = useRef(currentSessionId)
-  const composerSessionRef = useRef(currentSessionId)
+  const composerSessionRef = useRef({ id: currentSessionId, key: draftKey })
   const composerGenerationRef = useRef(0)
-  if (composerSessionRef.current !== currentSessionId) {
-    composerSessionRef.current = currentSessionId
+  if (composerSessionRef.current.id !== currentSessionId || composerSessionRef.current.key !== draftKey) {
+    composerSessionRef.current = { id: currentSessionId, key: draftKey }
     composerGenerationRef.current += 1
   }
   currentSessionRef.current = currentSessionId
@@ -579,7 +579,7 @@ export function ChatInput({
     const hasFilesToUpload = pendingFiles.some((item) => !item.path && !item.uploadedPath)
     if (isUploadingFiles) return
     // Local commands retain the host runtime's existing foreground semantics.
-    const goal = !isRunning && (goalArmed || /^\/goal(?:\s|$)/.test(text))
+    const goal = !isRunning && ((goalArmed && !!text && !text.startsWith('/')) || text === '/goal' || text.startsWith('/goal '))
     if (host.delivery && (draft || !goal)) {
       saving.current = true
       setIsUploadingFiles(true)
@@ -590,12 +590,17 @@ export function ChatInput({
           files: pendingFiles.map(item => ({ name: item.name, file: item.file, path: item.path || item.uploadedPath })),
         }, draft)
         if (!saved) return
-        writeDraft(draftKey, '')
+        // A switch flushes the old text, and may already have flushed a
+        // newer draft under the same key by the time this promise resolves.
+        if (readDraft(draftKey) === input) writeDraft(draftKey, '')
         if (currentSessionRef.current !== currentSessionId || composerGenerationRef.current !== composerGeneration) return
-        draftLiveRef.current.text = ''
-        setInput('')
-        setPendingImages([])
-        setPendingFiles([])
+        if (draftLiveRef.current.text === input) {
+          draftLiveRef.current.text = ''
+          setInput('')
+        }
+        // FileReader and native drops can finish during the durable write.
+        setPendingImages(current => current.filter(image => !pendingImages.includes(image)))
+        setPendingFiles(current => current.filter(file => !pendingFiles.includes(file)))
         setShowSlashMenu(false)
         if (!draft) onSent?.()
       } finally {

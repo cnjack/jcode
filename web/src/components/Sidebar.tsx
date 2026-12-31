@@ -443,16 +443,24 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}) {
     if (row.running) return
     setDeleteBusy(true)
     const wasActive = row.uuid === currentSessionId
-    const queue = outbox.getSnapshot().queues.get(row.uuid)
-    try {
-      if (queue && !queue.paused) await outbox.pause(row.uuid, true)
-      await api.deleteSession(row.uuid, automationPolicy)
-    } catch {
-      if (queue && !queue.paused) await outbox.pause(row.uuid, false)
+    const scoped = !!outbox.getSnapshot().scope
+    const queue = scoped ? await outbox.prepareDelete(row.uuid) : undefined
+    if (queue === 'busy' || queue === 'storage') {
+      dispatch(uiActions.setConnectionError(t('chat.delivery.' + (queue === 'busy' ? 'unknown' : 'storage'))))
       setDeleteBusy(false)
       return
     }
-    if (queue) await outbox.clear(row.uuid)
+    try {
+      await api.deleteSession(row.uuid, automationPolicy)
+    } catch {
+      if (queue === 'ready') await outbox.pause(row.uuid, false)
+      setDeleteBusy(false)
+      return
+    }
+    if (queue && !await outbox.clear(row.uuid)) {
+      // Server delete succeeded. The local queue remains paused if cleanup failed.
+      dispatch(uiActions.setConnectionError(t('chat.delivery.storage')))
+    }
     setDeleteBusy(false)
     setDeleteDialog(null)
     // Filter inside the reducer: the render-scope sessions/tasks copies are

@@ -60,6 +60,7 @@ type Engine struct {
 	// transitions set it while holding Server.tasksMu -> Server.mu; readers use
 	// the atomic fast-path after resolving an engine pointer.
 	retired atomic.Bool
+	deleted atomic.Bool // reject delayed durable sends after deleting the active transcript
 	// teardownOnce makes resource release idempotent across shutdown, failed
 	// publication, and concurrent cleanup paths.
 	teardownOnce sync.Once

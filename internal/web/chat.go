@@ -44,7 +44,8 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		s.offerSupplement(w, r, &req, receipt)
 		return
 	}
-	if receipt != nil && s.resolveEngine(req.SessionID) == nil {
+	restoring := receipt != nil && s.resolveEngine(req.SessionID) == nil
+	if restoring {
 		// Never recreate a forgotten draft in whichever project is now active.
 		if meta, err := session.FindSessionMeta(req.SessionID); err != nil || meta == nil {
 			writeJSON(w, http.StatusConflict, map[string]string{"code": "unavailable", "error": "original conversation is unavailable"})
@@ -86,6 +87,20 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Deletion and run admission are serialized by the engine lock. Check
+	// the destination again after winning it, including for a lazy restore.
+	if receipt != nil {
+		unavailable := eng.deleted.Load()
+		if restoring {
+			meta, err := session.FindSessionMeta(req.SessionID)
+			unavailable = unavailable || err != nil || meta == nil
+		}
+		if unavailable {
+			eng.running.Store(false)
+			writeJSON(w, http.StatusConflict, map[string]string{"code": "unavailable", "error": "original conversation is unavailable"})
+			return
+		}
+	}
 	sessionID, err := s.submitMessageWithOptions(eng, req.Message, modeStr, req.Source, req.SessionID, req.Images, submitMessageOptions{Receipt: receipt, MessageID: req.MessageID})
 	if errors.Is(err, session.ErrMessageAccepted) {
 		writeDeliveryAccepted(w, req.SessionID, false)
@@ -125,7 +140,7 @@ func (s *Server) offerSupplement(w http.ResponseWriter, r *http.Request, req *ch
 		if err := rec.RecordUserOnce(*receipt, req.Message); err != nil {
 			return err
 		}
-		eng.handler.Emit("user_message", map[string]any{"content": req.Message, "source": "steer", "message_id": req.MessageID})
+		eng.handler.Emit("user_message", map[string]any{"content": req.Message, "source": "steer", "message_id": req.MessageID, "receipt_key": receipt.Key})
 		return nil
 	})
 	switch {
@@ -338,6 +353,9 @@ func (s *Server) submitMessageWithOptions(
 	userEvent := map[string]any{"content": message, "source": source}
 	if opts.MessageID != "" {
 		userEvent["message_id"] = opts.MessageID
+		if opts.Receipt != nil {
+			userEvent["receipt_key"] = opts.Receipt.Key
+		}
 	} else if source == "" {
 		userEvent["local_echo"] = true
 	}

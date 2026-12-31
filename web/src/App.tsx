@@ -44,7 +44,7 @@ import {
   startFreshChat,
 } from './app/store'
 import { outbox } from './app/outbox'
-import { loadSessions, loadTasks } from './app/store'
+import { loadSession, loadSessions, loadTasks } from './app/store'
 import { bridgeWS } from './app/wsBridge'
 import { useChatRuntime } from './app/runtime'
 import { selectShowSessionChrome } from './app/selectors'
@@ -249,10 +249,18 @@ export default function App() {
 
   useEffect(() => {
     if (bootPending || needsAuth || needsSetup) return
-    outbox.onAccepted = (sid, item, content, live) => {
-      // Both HTTP and WS can arrive first. The same id deduplicates them.
-      if (live && store_getState().session.currentSessionId === sid) {
-        dispatch(chatActions.addMessage({ id: item.id, role: 'user', content, images: item.images }))
+    outbox.onAccepted = (sid, item, content, live, key) => {
+      // HTTP, WebSocket and journal replay share one opaque row identity.
+      const state = store_getState()
+      if (state.session.currentSessionId === sid) {
+        if (live) {
+          dispatch(chatActions.addMessage({ id: key, role: 'user', content, images: item.images }))
+        } else if (!state.chat.timeline.some(m => m.kind === 'message' && m.data.id === key)) {
+          // Both the echo and POST response may have been lost. Recover
+          // ordering, uploaded paths and any reply from the actual journal.
+          // A rewound receipt tombstone must not recreate deleted content.
+          void dispatch(loadSession({ uuid: sid, background: true }))
+        }
       }
       void dispatch(loadSessions())
       void dispatch(loadTasks())
