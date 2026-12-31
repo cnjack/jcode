@@ -5,6 +5,7 @@
  */
 
 import { memo, useMemo } from 'react'
+import { FileToolError } from './fileError.js'
 import type { ToolRendererProps } from 'jcode-ui-core/adapters'
 
 interface FileLine {
@@ -20,6 +21,10 @@ export const FileViewerRenderer = memo(function FileViewerRenderer({
   status,
 }: ToolRendererProps) {
   const lines = useMemo(() => buildLines(name, args, output), [name, args, output])
+
+  if (error || status === 'error') {
+    return <FileToolError message={error || output || 'File operation failed.'} />
+  }
 
   if (lines.length > 0) {
     return (
@@ -38,16 +43,6 @@ export const FileViewerRenderer = memo(function FileViewerRenderer({
     )
   }
 
-  if (error) {
-    return (
-      <div
-        className="px-3 py-2 font-mono text-xs whitespace-pre-wrap"
-        style={{ color: 'var(--jcode-color-destructive, var(--jcode-color-error-fg))' }}
-      >
-        {error}
-      </div>
-    )
-  }
   if (status === 'running') {
     return (
       <div className="animate-pulse px-3 py-3 text-xs" style={{ color: 'var(--jcode-color-muted-foreground)' }}>

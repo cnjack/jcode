@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -123,14 +122,12 @@ func (r *readTool) InvokableRun(ctx context.Context, argumentsInJSON string, opt
 		return "", fmt.Errorf("cannot read binary file %s (binary content detected)", input.FilePath)
 	}
 
-	// Track the read in FileTracker if available (local only: the tracker
-	// stats the local filesystem, which cannot see remote files).
-	if r.env.FileTracker != nil && !r.env.IsRemote() {
-		modTime := time.Now()
-		if info, err := os.Stat(input.FilePath); err == nil {
-			modTime = info.ModTime()
+	if ft := r.env.FileTracker; ft != nil {
+		target, err := mutationTarget(ctx, r.env.Exec, input.FilePath)
+		if err != nil {
+			return "", fmt.Errorf("verify read target %s: %w", input.FilePath, err)
 		}
-		r.env.FileTracker.TrackRead(input.FilePath, content, modTime)
+		ft.record(r.env.Exec, input.FilePath, target, content)
 	}
 
 	// Empty files and offsets past the last line used to yield either a bogus

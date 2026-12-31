@@ -6,6 +6,23 @@ nav_order: 1
 
 # File Tools
 
+## Editing a file from more than one task
+
+Read an existing file before changing it. When JCode reports a conflict, ask
+it to read the file again, keep the changes already on disk, and retry the
+remaining edit. A change notification alone does not update the task's copy.
+
+In one model response, JCode runs edits and commands in order. Independent
+reads can run together. Use targeted edits for multiple changes to one file.
+A full replacement with `write` after an earlier change to the same file in
+that response requires a fresh turn so the model can see the new contents.
+
+Sessions in one JCode process coordinate writes to the same target, including
+symbolic links. JCode checks the contents again before writing. Editors,
+other JCode processes and shell commands can still modify files between the
+last check and the write. If a remote operation is interrupted, check the
+file on the remote host before retrying.
+
 ## read
 
 Read file contents with line numbers, or list a directory's contents.
@@ -55,7 +72,7 @@ Key features:
 - **Multi-edit**: Apply multiple replacements at once
 - **Replace all**: Replace every occurrence in the file
 - **Line scoping**: Narrow the search with `start_line` / `end_line`
-- Automatic backup before modifying
+- Local backups when file history is enabled
 - Conflict detection if the file changed since last read
 - Helpful error messages with suggestions when old text isn't found
 
@@ -68,6 +85,6 @@ Write full content to a file, creating or overwriting it.
 Key features:
 - Creates parent directories automatically
 - Shows a diff when overwriting existing files
-- Automatic backup before overwriting
+- Local backups when file history is enabled
 - Conflict detection
 - Max content size: 10 MB

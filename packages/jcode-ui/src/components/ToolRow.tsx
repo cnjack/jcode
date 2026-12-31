@@ -12,6 +12,7 @@
 
 import { useRef } from 'react'
 import { ChevronDownIcon, ShieldCheckIcon } from '@heroicons/react/24/outline'
+import { fileFailureLabel } from '../toolRenderers/fileError.js'
 import type { ToolCall } from 'jcode-ui-core'
 import { formatElapsed, getApprovalOutcome, useElapsed } from 'jcode-ui-core'
 import { ToolCallCard } from './ToolCallCard.js'
@@ -48,7 +49,8 @@ export function ToolRowHeader({ tool }: { tool: ToolCall }) {
   const approvalOutcome = tool.approval ? getApprovalOutcome(tool.approval) : undefined
   const isDenied = !!tool.denied || approvalOutcome === 'denied'
   const isAwaiting = !isDenied && !!tool.awaitingApproval && running
-  const isAllowed = !isDenied && approvalOutcome === 'allowed'
+  const failure = !isDenied && fileFailureLabel(tool)
+  const isAllowed = !isDenied && !failure && approvalOutcome === 'allowed'
   const isError =
     !isDenied &&
     (tool.status === 'error' || (tool.meta?.exit_code !== undefined && tool.meta.exit_code !== 0))
@@ -113,6 +115,11 @@ export function ToolRowHeader({ tool }: { tool: ToolCall }) {
           }}
           dangerouslySetInnerHTML={{ __html: subtitle }}
         />
+      )}
+      {failure && (
+        <span className="shrink-0 text-xs font-medium" style={{ color: 'var(--jcode-color-error-fg)' }}>
+          {failure}
+        </span>
       )}
       {isAllowed && (
         <span

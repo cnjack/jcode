@@ -18,6 +18,7 @@ import (
 	internalmodel "github.com/cnjack/jcode/internal/model"
 	"github.com/cnjack/jcode/internal/session"
 	"github.com/cnjack/jcode/internal/telemetry"
+	"github.com/cnjack/jcode/internal/toolpolicy"
 )
 
 // This file wires jcode's agent machinery to the pure flow engine. It lives in the
@@ -166,7 +167,7 @@ func flowAgentHandlers() []adk.ChatModelAgentMiddleware {
 	// Flow agents have no approval middleware of their own: the workflow_run
 	// parent call is the one-time grant. They still need the same innermost
 	// panic/non-fatal error folding as direct subagents.
-	return []adk.ChatModelAgentMiddleware{newSafeToolMiddleware()}
+	return []adk.ChatModelAgentMiddleware{toolpolicy.NewBatchOrder(), newSafeToolMiddleware()}
 }
 
 // runFlowAgent runs one agent turn to completion, returning accumulated assistant

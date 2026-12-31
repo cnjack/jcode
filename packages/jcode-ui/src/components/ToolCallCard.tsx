@@ -9,8 +9,9 @@
 import { memo, useMemo, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { ChevronDownIcon, ShieldCheckIcon } from '@heroicons/react/24/outline'
+import { fileFailureLabel } from '../toolRenderers/fileError.js'
 import type { ToolCall } from 'jcode-ui-core'
-import { formatElapsed, getApprovalOutcome, groupToolTimeline, summarizeExploringSteps } from 'jcode-ui-core'
+import { diffStatForTool, formatElapsed, getApprovalOutcome, groupToolTimeline, summarizeExploringSteps } from 'jcode-ui-core'
 import { ToolCallView, ToolCallProvider } from 'jcode-ui-core/primitives'
 import type { ToolRendererRegistry } from 'jcode-ui-core/adapters'
 import { AskUserCard } from './AskUserCard.js'
@@ -184,10 +185,16 @@ function ToolHeader({
   const approvalOutcome = tool.approval ? getApprovalOutcome(tool.approval) : undefined
   const isDenied = !!tool.denied || approvalOutcome === 'denied'
   const isAwaiting = !isDenied && !!tool.awaitingApproval && isRunning
-  const isAllowed = !isDenied && approvalOutcome === 'allowed'
+  const failure = !isDenied && fileFailureLabel(tool)
+  const isAllowed = !isDenied && !failure && approvalOutcome === 'allowed'
   const isError =
     !isDenied && (tool.status === 'error' || (tool.meta?.exit_code !== undefined && tool.meta.exit_code !== 0))
-  const diff = useMemo(() => parseDiffCount(tool), [tool])
+  const diff = useMemo(
+    () => !isDenied && !isError && (tool.name === 'edit' || tool.name === 'multi_edit')
+      ? diffStatForTool(tool)
+      : null,
+    [tool, isDenied, isError],
+  )
   const exitBadge =
     !isDenied && tool.name === 'execute' && tool.meta?.exit_code !== undefined
       ? `exit ${tool.meta.exit_code}`
@@ -237,6 +244,11 @@ function ToolHeader({
           Denied
         </span>
       )}
+      {failure && (
+        <span className="shrink-0 text-xs font-medium" style={{ color: 'var(--jcode-color-error-fg)' }}>
+          {failure}
+        </span>
+      )}
       {isAllowed && (
         <span
           className="jcode-toolcall__allowed inline-flex shrink-0 items-center gap-1 text-[10px] font-medium"
@@ -267,18 +279,18 @@ function ToolHeader({
           expanded ? 'rotate-180' : ''
         }`}
       />
-      {diff && (diff.added > 0 || diff.deleted > 0) && (
+      {diff && (diff.added > 0 || diff.removed > 0) && (
         <span className="jcode-toolcall__diff shrink-0 rounded-[var(--jcode-radius-sm)] bg-[var(--jcode-color-muted)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums">
           {diff.added > 0 && (
             <span style={{ color: 'var(--jcode-color-success-fg)' }}>+{diff.added}</span>
           )}
-          {diff.added > 0 && diff.deleted > 0 && (
+          {diff.added > 0 && diff.removed > 0 && (
             <span className="mx-0.5" style={{ color: 'var(--jcode-color-muted-foreground)' }}>
               /
             </span>
           )}
-          {diff.deleted > 0 && (
-            <span style={{ color: 'var(--jcode-color-error-fg)' }}>-{diff.deleted}</span>
+          {diff.removed > 0 && (
+            <span style={{ color: 'var(--jcode-color-error-fg)' }}>-{diff.removed}</span>
           )}
         </span>
       )}
@@ -402,30 +414,4 @@ function SubagentHeader({
       />
     </button>
   )
-}
-
-/** Count +N/-M lines from edit/multi_edit args. */
-function parseDiffCount(tool: ToolCall): { added: number; deleted: number } | null {
-  if (tool.name !== 'edit' && tool.name !== 'multi_edit') return null
-  try {
-    const parsed = JSON.parse(tool.args)
-    if (tool.name === 'multi_edit' && Array.isArray(parsed.edits)) {
-      let added = 0
-      let deleted = 0
-      for (const e of parsed.edits as Array<{ old_string?: string; new_string?: string }>) {
-        if (e.old_string) deleted += e.old_string.split('\n').length
-        if (e.new_string) added += e.new_string.split('\n').length
-      }
-      return { added, deleted }
-    }
-    const oldStr: string = parsed.old_string || ''
-    const newStr: string = parsed.new_string || ''
-    const isCreate = !oldStr && !!newStr
-    return {
-      added: newStr ? newStr.split('\n').length : 0,
-      deleted: isCreate ? 0 : oldStr ? oldStr.split('\n').length : 0,
-    }
-  } catch {
-    return null
-  }
 }

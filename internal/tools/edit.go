@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -135,25 +134,31 @@ func (e *editTool) InvokableRun(ctx context.Context, argumentsInJSON string, opt
 		return "", fmt.Errorf("cannot edit binary file %s (detected by extension)", input.FilePath)
 	}
 
+	m, err := e.env.beginMutation(ctx, input.FilePath)
+	if err != nil {
+		return "", err
+	}
+	defer m.release()
+
 	// Multi-edit mode.
 	if len(input.Edits) > 0 {
-		return e.applyMultiEdits(ctx, input)
+		return m.applyMultiEdits(ctx, input)
 	}
 
 	// === CREATE mode: old_string is empty ===
 	if input.OldString == "" {
-		return e.createFile(ctx, input)
+		return m.createFile(ctx, input)
 	}
 
-	return e.editFile(ctx, input)
+	return m.editFile(ctx, input)
 }
 
-func (e *editTool) createFile(ctx context.Context, input EditInput) (string, error) {
+func (e *fileMutation) createFile(ctx context.Context, input EditInput) (string, error) {
 	if input.NewString == "" {
 		return "", fmt.Errorf("new_string is required when creating a file")
 	}
 
-	fi, err := e.env.Exec.Stat(ctx, input.FilePath)
+	fi, err := e.exec.Stat(ctx, input.FilePath)
 	if err != nil {
 		return "", fmt.Errorf("failed to inspect file %s before creating: %w", input.FilePath, err)
 	}
@@ -162,28 +167,24 @@ func (e *editTool) createFile(ctx context.Context, input EditInput) (string, err
 	}
 
 	dir := filepath.Dir(input.FilePath)
-	if err := e.env.Exec.MkdirAll(ctx, dir, 0755); err != nil {
+	if err := e.exec.MkdirAll(ctx, dir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create directory %s: %w", dir, err)
 	}
 
-	if err := e.env.Exec.WriteFile(ctx, input.FilePath, []byte(input.NewString), 0644); err != nil {
-		return "", fmt.Errorf("failed to create file %s: %w", input.FilePath, err)
+	if _, err := e.commit(ctx, nil, []byte(input.NewString), true); err != nil {
+		return "", err
 	}
-
-	// Register the new file in the tracker so a follow-up edit does not
-	// trip the read-before-edit guard.
-	e.updateTrackerAfterWrite(input.FilePath, []byte(input.NewString))
 
 	lines := strings.Count(input.NewString, "\n") + 1
 	return fmt.Sprintf("Created file %s (%d lines)", input.FilePath, lines), nil
 }
 
-func (e *editTool) editFile(ctx context.Context, input EditInput) (string, error) {
+func (e *fileMutation) editFile(ctx context.Context, input EditInput) (string, error) {
 	if input.NewString == input.OldString {
 		return "", fmt.Errorf("new_string must be different from old_string")
 	}
 
-	content, err := e.env.Exec.ReadFile(ctx, input.FilePath)
+	content, err := e.exec.ReadFile(ctx, input.FilePath)
 	if err != nil {
 		return "", fmt.Errorf("failed to read file %s: %w", input.FilePath, err)
 	}
@@ -202,7 +203,7 @@ func (e *editTool) editFile(ctx context.Context, input EditInput) (string, error
 	contentStr := string(content)
 
 	// Conflict detection.
-	if err := e.checkConflict(input.FilePath); err != nil {
+	if err := e.checkConflict(content); err != nil {
 		return err.Error(), nil
 	}
 
@@ -230,16 +231,10 @@ func (e *editTool) editFile(ctx context.Context, input EditInput) (string, error
 		newContent = strings.Replace(contentStr, input.OldString, input.NewString, 1)
 	}
 
-	// Backup before writing.
-	backupPath := e.createBackup(input.FilePath, content)
-
-	// Write back
-	if err := e.env.Exec.WriteFile(ctx, input.FilePath, []byte(newContent), 0644); err != nil {
-		return "", fmt.Errorf("failed to write file %s: %w", input.FilePath, err)
+	backupPath, err := e.commit(ctx, content, []byte(newContent), false)
+	if err != nil {
+		return "", err
 	}
-
-	// Update FileTracker after write.
-	e.updateTrackerAfterWrite(input.FilePath, []byte(newContent))
 
 	replacedCount := 1
 	if input.ReplaceAll {
@@ -263,7 +258,7 @@ func (e *editTool) editFile(ctx context.Context, input EditInput) (string, error
 	return result.String(), nil
 }
 
-func (e *editTool) editWithLineRange(ctx context.Context, input EditInput, contentStr string) (string, error) {
+func (e *fileMutation) editWithLineRange(ctx context.Context, input EditInput, contentStr string) (string, error) {
 	lines := strings.Split(contentStr, "\n")
 	totalLines := len(lines)
 
@@ -314,15 +309,10 @@ func (e *editTool) editWithLineRange(ctx context.Context, input EditInput, conte
 
 	newContent := before + newSection + after
 
-	// Backup before writing.
-	backupPath := e.createBackup(input.FilePath, []byte(contentStr))
-
-	if err := e.env.Exec.WriteFile(ctx, input.FilePath, []byte(newContent), 0644); err != nil {
-		return "", fmt.Errorf("failed to write file %s: %w", input.FilePath, err)
+	backupPath, err := e.commit(ctx, []byte(contentStr), []byte(newContent), false)
+	if err != nil {
+		return "", err
 	}
-
-	// Update FileTracker after write.
-	e.updateTrackerAfterWrite(input.FilePath, []byte(newContent))
 
 	replacedCount := 1
 	if input.ReplaceAll {
@@ -346,7 +336,7 @@ func (e *editTool) editWithLineRange(ctx context.Context, input EditInput, conte
 	return result.String(), nil
 }
 
-func (e *editTool) handleNoMatch(input EditInput, contentStr string) (string, error) {
+func (e *fileMutation) handleNoMatch(input EditInput, contentStr string) (string, error) {
 	// Try to find a close match by normalizing whitespace
 	normalizedOld := normalizeWhitespace(input.OldString)
 	lines := strings.Split(contentStr, "\n")
@@ -437,59 +427,9 @@ func truncateString(s string, maxLen int) string {
 	return s[:maxLen] + "\n... (truncated)"
 }
 
-// checkConflict checks if the file was modified externally since last read,
-// or was never read at all in this session.
-// Returns an error (as a user-visible message) if there is a conflict, nil otherwise.
-// Remote (SSH/Docker) sessions skip the check entirely: the tracker stats the
-// local filesystem and would misreport remote files as gone or unread.
-func (e *editTool) checkConflict(path string) error {
-	if e.env.FileTracker == nil || e.env.IsRemote() {
-		return nil
-	}
-	cr, err := e.env.FileTracker.CheckConflict(path)
-	if err != nil {
-		return nil // ignore check errors
-	}
-	switch cr.Status {
-	case ConflictModified:
-		return fmt.Errorf("conflict: file %s was modified externally since last read. Please re-read the file before editing", path)
-	case ConflictFileGone:
-		return fmt.Errorf("conflict: file %s no longer exists on disk. It may have been deleted externally", path)
-	case ConflictNeverRead:
-		return fmt.Errorf("file %s has not been read yet. Use the read tool to read it before editing", path)
-	}
-	return nil
-}
-
-// createBackup creates a backup of the file content via FileTracker.
-// Returns the backup path, or empty string if FileTracker is nil or backup fails.
-func (e *editTool) createBackup(path string, content []byte) string {
-	if e.env.FileTracker == nil {
-		return ""
-	}
-	bp, err := e.env.FileTracker.CreateBackup(path, content)
-	if err != nil {
-		return ""
-	}
-	return bp
-}
-
-// updateTrackerAfterWrite updates the FileTracker with new content after a
-// write. Remote sessions skip it: the local os.Stat would not see the file.
-func (e *editTool) updateTrackerAfterWrite(path string, content []byte) {
-	if e.env.FileTracker == nil || e.env.IsRemote() {
-		return
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return
-	}
-	e.env.FileTracker.UpdateAfterWrite(path, content, info.ModTime())
-}
-
 // applyMultiEdits applies multiple edit operations sequentially to a file.
-func (e *editTool) applyMultiEdits(ctx context.Context, input EditInput) (string, error) {
-	content, err := e.env.Exec.ReadFile(ctx, input.FilePath)
+func (e *fileMutation) applyMultiEdits(ctx context.Context, input EditInput) (string, error) {
+	content, err := e.exec.ReadFile(ctx, input.FilePath)
 	if err != nil {
 		return "", fmt.Errorf("failed to read file %s: %w", input.FilePath, err)
 	}
@@ -507,7 +447,7 @@ func (e *editTool) applyMultiEdits(ctx context.Context, input EditInput) (string
 	original := string(content)
 
 	// Conflict detection.
-	if err := e.checkConflict(input.FilePath); err != nil {
+	if err := e.checkConflict(content); err != nil {
 		return err.Error(), nil
 	}
 
@@ -544,16 +484,10 @@ func (e *editTool) applyMultiEdits(ctx context.Context, input EditInput) (string
 		}
 	}
 
-	// Backup before writing.
-	backupPath := e.createBackup(input.FilePath, content)
-
-	// Write back.
-	if err := e.env.Exec.WriteFile(ctx, input.FilePath, []byte(modified), 0644); err != nil {
-		return "", fmt.Errorf("failed to write file %s: %w", input.FilePath, err)
+	backupPath, err := e.commit(ctx, content, []byte(modified), false)
+	if err != nil {
+		return "", err
 	}
-
-	// Update FileTracker after write.
-	e.updateTrackerAfterWrite(input.FilePath, []byte(modified))
 
 	diff := generateUnifiedDiff(original, modified, filepath.Base(input.FilePath))
 

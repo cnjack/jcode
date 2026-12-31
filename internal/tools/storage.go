@@ -249,16 +249,18 @@ type ConflictResult struct {
 
 // FileState tracks the known state of a single file.
 type FileState struct {
-	Path        string
-	ContentHash string // MD5 hex
-	ModTime     time.Time
-	Version     int
-	BackupPath  string
+	Path         string
+	ContentHash  string // Last version read or written by this session
+	observedHash string // Last version checked by the external-change sweep
+	ModTime      time.Time
+	Version      int
+	BackupPath   string
 }
 
 // FileTracker detects external modifications to files the agent has read.
 type FileTracker struct {
 	tracked  map[string]*FileState
+	remote   map[fileTarget]string
 	mu       sync.RWMutex
 	storage  *StorageManager
 	maxSnaps int
@@ -268,6 +270,7 @@ type FileTracker struct {
 func NewFileTracker(storage *StorageManager) *FileTracker {
 	return &FileTracker{
 		tracked:  make(map[string]*FileState),
+		remote:   make(map[fileTarget]string),
 		storage:  storage,
 		maxSnaps: 100,
 	}
@@ -275,23 +278,47 @@ func NewFileTracker(storage *StorageManager) *FileTracker {
 
 // TrackRead records the hash and mod-time of a file that was just read.
 func (ft *FileTracker) TrackRead(path string, content []byte, modTime time.Time) {
-	h := md5.Sum(content)
-	hash := hex.EncodeToString(h[:])
+	target, err := localTarget(path)
+	if err != nil {
+		return
+	}
+	ft.trackRead(target, path, content, modTime)
+}
 
+func (ft *FileTracker) trackRead(target, path string, content []byte, modTime time.Time) {
+	hash := contentHash(content)
 	ft.mu.Lock()
 	defer ft.mu.Unlock()
 
-	if st, ok := ft.tracked[path]; ok {
+	if st, ok := ft.tracked[target]; ok {
+		st.Path = path
 		st.ContentHash = hash
+		st.observedHash = hash
 		st.ModTime = modTime
 	} else {
-		ft.tracked[path] = &FileState{
-			Path:        path,
-			ContentHash: hash,
-			ModTime:     modTime,
-			Version:     0,
+		ft.tracked[target] = &FileState{
+			Path:         path,
+			ContentHash:  hash,
+			observedHash: hash,
+			ModTime:      modTime,
+			Version:      0,
 		}
 	}
+}
+
+func contentHash(data []byte) string {
+	h := md5.Sum(data)
+	return hex.EncodeToString(h[:])
+}
+
+func (ft *FileTracker) snapshot(path string) (FileState, bool) {
+	ft.mu.RLock()
+	defer ft.mu.RUnlock()
+	st, ok := ft.tracked[path]
+	if !ok {
+		return FileState{}, false
+	}
+	return *st, true
 }
 
 // CheckConflict compares current disk state with the tracked state.
@@ -300,9 +327,11 @@ func (ft *FileTracker) TrackRead(path string, content []byte, modTime time.Time)
 // that does exist reports ConflictNeverRead: the file must be read before it
 // is edited or overwritten.
 func (ft *FileTracker) CheckConflict(path string) (ConflictResult, error) {
-	ft.mu.RLock()
-	st, ok := ft.tracked[path]
-	ft.mu.RUnlock()
+	target, err := localTarget(path)
+	if err != nil {
+		return ConflictResult{}, err
+	}
+	st, ok := ft.snapshot(target)
 	if !ok {
 		if _, err := os.Stat(path); err == nil {
 			return ConflictResult{Status: ConflictNeverRead}, nil
@@ -322,18 +351,12 @@ func (ft *FileTracker) CheckConflict(path string) (ConflictResult, error) {
 		return ConflictResult{}, err
 	}
 
-	// Fast path: if mtime unchanged, no conflict.
-	if info.ModTime().Equal(st.ModTime) {
-		return ConflictResult{Status: ConflictNone}, nil
-	}
-
-	// Mtime changed — compare content hash.
+	// Editors may preserve mtime. A write guard must compare content.
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return ConflictResult{}, err
 	}
-	h := md5.Sum(data)
-	newHash := hex.EncodeToString(h[:])
+	newHash := contentHash(data)
 
 	if newHash == st.ContentHash {
 		// Content identical despite mtime change (e.g. touch).
@@ -361,11 +384,8 @@ type ExternalChange struct {
 // The mtime fast path keeps the sweep at one stat per tracked file; content is
 // only read (and hashed) when the mtime moved.
 //
-// Reported files have their tracked hash/mtime advanced in place and deleted
-// files are evicted, so each external change is reported exactly once. As a
-// deliberate consequence, a later CheckConflict on an already-reported path
-// returns ConflictNone: the caller has told the model to re-read the file, so
-// this is an intentional hand-off, not a weakening of the write-time guard.
+// A notification advances only the sweep cursor. A model still needs to
+// read the new content before it can safely modify the file.
 func (ft *FileTracker) ScanExternalChanges(limit int) []ExternalChange {
 	ft.mu.Lock()
 	defer ft.mu.Unlock()
@@ -385,7 +405,7 @@ func (ft *FileTracker) ScanExternalChanges(limit int) []ExternalChange {
 		info, err := os.Stat(path)
 		if err != nil {
 			if os.IsNotExist(err) {
-				changes = append(changes, ExternalChange{Path: path, Gone: true})
+				changes = append(changes, ExternalChange{Path: st.Path, Gone: true})
 				delete(ft.tracked, path)
 			}
 			continue
@@ -398,17 +418,16 @@ func (ft *FileTracker) ScanExternalChanges(limit int) []ExternalChange {
 		if err != nil {
 			continue
 		}
-		h := md5.Sum(data)
-		newHash := hex.EncodeToString(h[:])
-		if newHash == st.ContentHash {
+		newHash := contentHash(data)
+		if newHash == st.observedHash {
 			// Touch only — advance the mtime so future sweeps stay on the
 			// fast path.
 			st.ModTime = info.ModTime()
 			continue
 		}
-		st.ContentHash = newHash
+		st.observedHash = newHash
 		st.ModTime = info.ModTime()
-		changes = append(changes, ExternalChange{Path: path, Gone: false})
+		changes = append(changes, ExternalChange{Path: st.Path, Gone: false})
 	}
 	return changes
 }
@@ -454,22 +473,7 @@ func (ft *FileTracker) CreateBackup(path string, content []byte) (string, error)
 
 // UpdateAfterWrite updates the tracked state for a file that was just written.
 func (ft *FileTracker) UpdateAfterWrite(path string, content []byte, modTime time.Time) {
-	h := md5.Sum(content)
-	hash := hex.EncodeToString(h[:])
-
-	ft.mu.Lock()
-	defer ft.mu.Unlock()
-
-	if st, ok := ft.tracked[path]; ok {
-		st.ContentHash = hash
-		st.ModTime = modTime
-	} else {
-		ft.tracked[path] = &FileState{
-			Path:        path,
-			ContentHash: hash,
-			ModTime:     modTime,
-		}
-	}
+	ft.TrackRead(path, content, modTime)
 }
 
 // ---------------------------------------------------------------------------
