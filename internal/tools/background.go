@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
 	"github.com/cnjack/jcode/internal/config"
+	"github.com/cnjack/jcode/internal/toolpolicy"
 )
 
 // In-memory cap for a background task's output (head+tail, tail-biased so a
@@ -28,14 +30,17 @@ const (
 type BgTaskStatus string
 
 const (
-	BgStatusRunning BgTaskStatus = "running"
-	BgStatusDone    BgTaskStatus = "done"
-	BgStatusFailed  BgTaskStatus = "failed"
-	BgStatusTimeout BgTaskStatus = "timeout"
+	BgStatusRunning  BgTaskStatus = "running"
+	BgStatusStopping BgTaskStatus = "stopping"
+	BgStatusStopped  BgTaskStatus = "stopped"
+	BgStatusDone     BgTaskStatus = "done"
+	BgStatusFailed   BgTaskStatus = "failed"
+	BgStatusTimeout  BgTaskStatus = "timeout"
 )
 
 // BgTask is a single background task.
 type BgTask struct {
+	CallID      string
 	ID          string
 	Command     string
 	Description string
@@ -61,10 +66,13 @@ type BgNotifier func(taskID, command, status string)
 
 // BackgroundManager manages background task execution and notifications.
 type BackgroundManager struct {
+	cancels       map[string]context.CancelFunc
 	mu            sync.Mutex
 	tasks         map[string]*BgTask
 	notifications []BgNotification
-	nextID        int
+	closed        bool
+	draining      chan struct{}
+	workers       int
 	env           *Env
 	notifier      BgNotifier
 	storage       *StorageManager
@@ -73,8 +81,9 @@ type BackgroundManager struct {
 // NewBackgroundManager creates a new background task manager.
 func NewBackgroundManager(env *Env) *BackgroundManager {
 	return &BackgroundManager{
-		tasks: make(map[string]*BgTask),
-		env:   env,
+		tasks:   make(map[string]*BgTask),
+		cancels: make(map[string]context.CancelFunc),
+		env:     env,
 	}
 }
 
@@ -95,9 +104,19 @@ func (bm *BackgroundManager) SetNotifier(n BgNotifier) {
 // Run starts a command in the background and returns immediately.
 func (bm *BackgroundManager) Run(ctx context.Context, command string) string {
 	bm.mu.Lock()
-	bm.nextID++
-	taskID := fmt.Sprintf("bg_%d", bm.nextID)
+	if bm.closed || ctx.Err() != nil {
+		bm.mu.Unlock()
+		return ""
+	}
+	if bm.workers == 0 {
+		bm.draining = make(chan struct{})
+	}
+	bm.workers++
+	taskID := "bg_" + rand.Text()
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	bm.cancels[taskID] = cancel
 	task := &BgTask{
+		CallID:  toolpolicy.ToolCallIDFromContext(ctx),
 		ID:      taskID,
 		Command: command,
 		Status:  BgStatusRunning,
@@ -118,12 +137,78 @@ func (bm *BackgroundManager) Run(ctx context.Context, command string) string {
 
 	// Detach from parent context so background tasks survive after the
 	// caller's request context is cancelled.
-	go bm.execute(context.WithoutCancel(ctx), task)
+	go bm.execute(runCtx, task, bm.env.Exec, bm.env.Pwd(), bm.env.IsRemote())
 
 	return taskID
 }
 
-func (bm *BackgroundManager) execute(ctx context.Context, task *BgTask) {
+func (bm *BackgroundManager) Stop(id string) error {
+	bm.mu.Lock()
+	t, cancel := bm.tasks[id], bm.cancels[id]
+	if t == nil || cancel == nil {
+		bm.mu.Unlock()
+		return fmt.Errorf("command %q is not running", id)
+	}
+	if t.Status == BgStatusStopping {
+		bm.mu.Unlock()
+		return nil
+	}
+	t.Status = BgStatusStopping
+	notify := bm.notifier
+	bm.mu.Unlock()
+	cancel()
+	if notify != nil {
+		notify(id, t.Command, string(BgStatusStopping))
+	}
+	return nil
+}
+
+// closeAndDrain prevents a detached command from delivering its result to
+// the next conversation when the TUI reuses a manager.
+func (bm *BackgroundManager) closeAndDrain(ctx context.Context) {
+	bm.mu.Lock()
+	bm.closed = true
+	done := bm.draining
+	for id, cancel := range bm.cancels {
+		bm.tasks[id].Status = BgStatusStopping
+		cancel()
+	}
+	bm.mu.Unlock()
+	if done != nil {
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+}
+
+func (bm *BackgroundManager) reopen() {
+	bm.mu.Lock()
+	bm.closed = false
+	bm.mu.Unlock()
+}
+
+func (bm *BackgroundManager) reset() error {
+	bm.mu.Lock()
+	defer bm.mu.Unlock()
+	if bm.workers > 0 {
+		return fmt.Errorf("waiting for previous commands to stop")
+	}
+	clear(bm.tasks)
+	bm.notifications = nil
+	bm.closed = false
+	return nil
+}
+
+func (bm *BackgroundManager) execute(ctx context.Context, task *BgTask, exec Executor, pwd string, remote bool) {
+	defer func() {
+		bm.mu.Lock()
+		bm.workers--
+		if bm.workers == 0 {
+			close(bm.draining)
+		}
+		bm.mu.Unlock()
+	}()
 	// Spill the full output to a log file on disk. The tasks dir comes from
 	// the StorageManager when one was wired via SetStorage, otherwise
 	// ~/.jcode/tasks — ConfigDir always resolves (it falls back to the OS temp
@@ -146,7 +231,7 @@ func (bm *BackgroundManager) execute(ctx context.Context, task *BgTask) {
 		// The log lives on the local disk. Only advertise the path to the
 		// model when the executor is local too — over SSH/Docker the command
 		// runs remotely and read/grep on a local path would fail.
-		if !bm.env.IsRemote() {
+		if !remote {
 			bm.mu.Lock()
 			task.LogPath = taskLog.Path()
 			bm.mu.Unlock()
@@ -159,7 +244,7 @@ func (bm *BackgroundManager) execute(ctx context.Context, task *BgTask) {
 	if timeout <= 0 {
 		timeout = 5 * time.Minute
 	}
-	stdout, stderr, err := bm.env.Exec.Exec(ctx, task.Command, bm.env.pwd, timeout)
+	stdout, stderr, err := exec.Exec(ctx, task.Command, pwd, timeout)
 
 	var output strings.Builder
 	if stdout != "" {
@@ -187,19 +272,24 @@ func (bm *BackgroundManager) execute(ctx context.Context, task *BgTask) {
 	task.Ended = time.Now()
 	task.Output = result
 
-	if err != nil {
+	cancel := bm.cancels[task.ID]
+	delete(bm.cancels, task.ID)
+	switch {
+	case task.Status == BgStatusStopping:
+		task.Status = BgStatusStopped
+	case err != nil:
 		if strings.Contains(err.Error(), "timed out") {
 			task.Status = BgStatusTimeout
 		} else {
 			task.Status = BgStatusFailed
 		}
-	} else {
+	default:
 		task.Status = BgStatusDone
 	}
 
 	// Cap notifications to prevent unbounded memory growth.
 	const maxNotifications = 100
-	if len(bm.notifications) < maxNotifications {
+	if !bm.closed && len(bm.notifications) < maxNotifications {
 		bm.notifications = append(bm.notifications, BgNotification{
 			TaskID:  task.ID,
 			Command: task.Command,
@@ -209,9 +299,25 @@ func (bm *BackgroundManager) execute(ctx context.Context, task *BgTask) {
 		})
 	}
 
+	// Keep a bounded in-memory history. Full logs have their own storage policy.
+	if len(bm.tasks)-len(bm.cancels) > maxNotifications {
+		var oldest *BgTask
+		for _, candidate := range bm.tasks {
+			if !candidate.Ended.IsZero() && (oldest == nil || candidate.Ended.Before(oldest.Ended)) {
+				oldest = candidate
+			}
+		}
+		if oldest != nil {
+			delete(bm.tasks, oldest.ID)
+		}
+	}
 	notify := bm.notifier
+	if bm.closed {
+		notify = nil
+	}
 	bm.mu.Unlock()
 
+	cancel()
 	// Notify TUI of task completion (outside lock).
 	if notify != nil {
 		notify(task.ID, task.Command, string(task.Status))
@@ -262,7 +368,7 @@ func (bm *BackgroundManager) RunningCount() int {
 	defer bm.mu.Unlock()
 	count := 0
 	for _, t := range bm.tasks {
-		if t.Status == BgStatusRunning {
+		if t.Status == BgStatusRunning || t.Status == BgStatusStopping {
 			count++
 		}
 	}

@@ -36,6 +36,7 @@ export interface WSHandlers {
     approval_id?: string
     /** Decision for approval_id. False means the call is a denied receipt. */
     approval_granted?: boolean
+    activity_id?: string
   }) => void
   onToolProgress?: (data: {
     name?: string

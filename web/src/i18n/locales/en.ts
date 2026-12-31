@@ -234,6 +234,26 @@ export default {
     retry: 'Retry connection',
   },
 
+  activity: {
+    approval: 'Awaiting approval · {n}',
+    approvalHint: 'Review the delegation in the conversation.',
+    active: 'Running · {n}',
+    history: 'Task history · {n}',
+    attention: 'Needs attention · {n}',
+    pending: 'Pending',
+    running: 'Running',
+    stopping: 'Stopping',
+    completed: 'Done',
+    failed: 'Failed',
+    stopped: 'Stopped',
+    waiting: 'Waiting for a message',
+    result: 'View result',
+    empty: 'No output',
+    unavailable: 'Activity unavailable',
+    steps: '{n} steps',
+    tokens: '{n} tokens',
+  },
+
   chat: {
     placeholder: 'Ask JCODE or type / for commands',
     goalPlaceholder: 'Describe the goal — the agent pursues it until verifiably complete',

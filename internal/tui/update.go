@@ -2012,7 +2012,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:funlen
 			typeLabel = "explore"
 		}
 		m.pendingTool = "subagent"
-		m.startSubagentSlot(msg.Name, typeLabel)
+		m.startSubagentSlot(msg.Name, typeLabel).taskID = msg.TaskID
 		m.lines = append(m.lines, textLine(fmt.Sprintf("  %s %s %s",
 			subagentLabelStyle.Render("🤖 Subagent:"),
 			toolNameStyle.Render(msg.Name),
@@ -2023,7 +2023,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:funlen
 
 	case SubagentProgressMsg:
 		if msg.Event == "tool_call" {
-			if slot := m.findActiveSubagent(msg.AgentName); slot != nil {
+			if slot := m.taskSlot(msg.TaskID, msg.AgentName); slot != nil {
 				args := formatToolArgs(msg.Detail)
 				line := fmt.Sprintf("%s %s", toolNameStyle.Render(msg.ToolName), toolArgsStyle.Render(args))
 				slot.recordSubagentProgress(line)
@@ -2033,7 +2033,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:funlen
 		}
 
 	case SubagentTokenUpdateMsg:
-		if slot := m.findActiveSubagent(msg.Name); slot != nil {
+		if slot := m.taskSlot(msg.TaskID, msg.Name); slot != nil {
 			slot.tokens = msg.TotalTokens
 			m.touchSubagents()
 		}
@@ -2041,7 +2041,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:funlen
 		m.refreshViewport()
 
 	case SubagentDoneMsg:
-		slot := m.findActiveSubagent(msg.Name)
+		slot := m.taskSlot(msg.TaskID, msg.Name)
 		if slot != nil {
 			slot.finishSubagentSlot(msg.Err != nil)
 			m.touchSubagents()

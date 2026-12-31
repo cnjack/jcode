@@ -227,6 +227,26 @@ export default {
     retry: '再接続',
   },
 
+  activity: {
+    approval: '承認待ち · {n}',
+    approvalHint: '会話内の委任カードで確認してください。',
+    active: '実行中 · {n}',
+    history: 'タスク履歴 · {n}',
+    attention: '要確認 · {n}',
+    pending: '待機中',
+    running: '実行中',
+    stopping: '停止中',
+    completed: '完了',
+    failed: '失敗',
+    stopped: '停止済み',
+    waiting: 'メッセージ待ち',
+    result: '結果を表示',
+    empty: '出力なし',
+    unavailable: 'アクティビティを取得できません',
+    steps: '{n} ステップ',
+    tokens: '{n} トークン',
+  },
+
   chat: {
     placeholder: 'JCODE に質問、または / でコマンドを入力',
     goalPlaceholder: '目標を記述 — 検証可能になるまでエージェントが追求します',

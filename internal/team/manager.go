@@ -977,3 +977,21 @@ func (m *Manager) writeTeamFile(tf *TeamFile) error {
 	path := filepath.Join(m.baseDir, "team.json")
 	return os.WriteFile(path, data, 0644)
 }
+
+// ActivitySnapshot omits live agent objects, prompts, mailboxes and history.
+// Consumers can display team status without sharing mutable teammate pointers.
+type ActivitySnapshot struct {
+	ID, Name, Role, Model string
+	Status                TeammateStatus
+	Started               time.Time
+}
+
+func (m *Manager) ActivitySnapshots() []ActivitySnapshot {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]ActivitySnapshot, 0, len(m.teammates))
+	for _, t := range m.teammates {
+		out = append(out, ActivitySnapshot{ID: t.Identity.AgentID, Name: t.Identity.AgentName, Role: t.AgentType, Model: t.Model, Status: t.Status, Started: t.StartedAt})
+	}
+	return out
+}

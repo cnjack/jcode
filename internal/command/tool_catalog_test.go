@@ -25,7 +25,7 @@ var allCommandBuiltinNames = []string{
 	"write", "read", "grep", "edit", "execute", "check_background",
 	"todowrite", "todoread", "ask_user", "load_skill", "subagent",
 	"goal_set", "goal_get", "goal_update", "automation_create", "automation_list",
-	"automation_delete", "workflow_run",
+	"automation_delete", "workflow_run", "task_get", "task_list", "task_stop",
 	"switch_env", "memory_note", "team_create", "team_spawn", "team_send_message",
 	"team_list", "team_delete", "browser_open", "browser_snapshot",
 	"browser_screenshot", "browser_act", "browser_read", "browser_tabs", "browser_eval",
@@ -37,27 +37,27 @@ var allCommandBuiltinNames = []string{
 func TestBuildCommandToolPlanMatrix(t *testing.T) {
 	normalDirect := []string{
 		"ask_user", "automation_create", "check_background", "edit", "execute", "generate_image", "grep",
-		"load_skill", "read", "subagent", "todoread", "todowrite", "write",
+		"load_skill", "read", "subagent", "task_get", "todoread", "todowrite", "write",
 	}
-	planDirect := []string{"ask_user", "execute", "grep", "read", "todoread", "todowrite"}
+	planDirect := []string{"ask_user", "execute", "grep", "read", "task_get", "todoread", "todowrite"}
 	webNormalDirect := []string{
 		"ask_user", "automation_create", "check_background", "edit", "execute", "generate_image", "grep",
-		"load_skill", "read", "show_artifact", "subagent", "todoread", "todowrite", "write",
+		"load_skill", "read", "show_artifact", "subagent", "task_get", "todoread", "todowrite", "write",
 	}
-	webPlanDirect := []string{"ask_user", "execute", "grep", "read", "show_artifact", "todoread", "todowrite"}
+	webPlanDirect := []string{"ask_user", "execute", "grep", "read", "show_artifact", "task_get", "todoread", "todowrite"}
 	normalDeferred := []string{
 		"automation_delete", "automation_list",
 		"browser_act", "browser_eval", "browser_open", "browser_read",
 		"browser_screenshot", "browser_snapshot", "browser_tabs", "computer_act", "computer_apps",
 		"computer_open", "computer_read", "computer_screenshot", "computer_snapshot",
-		"goal_get", "goal_set", "goal_update", "memory_note", "switch_env", "team_create",
+		"goal_get", "goal_set", "goal_update", "memory_note", "switch_env", "task_list", "task_stop", "team_create",
 		"team_delete", "team_list", "team_send_message", "team_spawn", "workflow_run",
 	}
 	planDeferred := []string{
 		"automation_list",
 		"browser_open", "browser_read", "browser_screenshot", "browser_snapshot", "browser_tabs",
 		"computer_apps", "computer_open", "computer_screenshot", "computer_snapshot",
-		"goal_get", "goal_update",
+		"goal_get", "goal_update", "task_list",
 	}
 
 	tests := []struct {

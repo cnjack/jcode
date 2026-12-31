@@ -228,6 +228,26 @@ export default {
     retry: '重試連線',
   },
 
+  activity: {
+    approval: '待批准 · {n}',
+    approvalHint: '請在對話中的委派卡片上確認。',
+    active: '執行中 · {n}',
+    history: '工作記錄 · {n}',
+    attention: '需留意 · {n}',
+    pending: '待執行',
+    running: '執行中',
+    stopping: '停止中',
+    completed: '已完成',
+    failed: '失敗',
+    stopped: '已停止',
+    waiting: '等待訊息',
+    result: '查看結果',
+    empty: '無輸出',
+    unavailable: '無法取得活動',
+    steps: '{n} 步',
+    tokens: '{n} 個 token',
+  },
+
   chat: {
     placeholder: '向 JCODE 提問，或輸入 / 查看指令',
     goalPlaceholder: '描述目標 — Agent 會持續推進，直到可驗證完成',

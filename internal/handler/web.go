@@ -39,6 +39,7 @@ type WebModelRetryData struct {
 // calls issued by the same assistant message (batch_size > 1 → concurrent
 // batch); started_at is unix milliseconds.
 type WebToolCallData struct {
+	ActivityID  string           `json:"activity_id,omitempty"`
 	Name        string           `json:"name"`
 	Args        string           `json:"args"`
 	ToolCallID  string           `json:"tool_call_id,omitempty"`
@@ -486,19 +487,24 @@ type WebTokenData struct {
 
 // WebSubagentData carries subagent lifecycle events.
 type WebSubagentData struct {
-	Name      string `json:"name"`
-	AgentType string `json:"agent_type"`
-	Done      bool   `json:"done"`
-	Result    string `json:"result,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Task      *tools.SubagentTask `json:"task,omitempty"`
+	Event     string              `json:"event,omitempty"`
+	Name      string              `json:"name"`
+	AgentType string              `json:"agent_type"`
+	Done      bool                `json:"done"`
+	Result    string              `json:"result,omitempty"`
+	Error     string              `json:"error,omitempty"`
 }
 
 // WebSubagentProgressData carries intermediate subagent tool call/result events.
 type WebSubagentProgressData struct {
-	AgentName string `json:"agent_name"`
-	Event     string `json:"event"` // "tool_call" or "tool_result"
-	ToolName  string `json:"tool_name"`
-	Detail    string `json:"detail"`
+	Step      *tools.ActivityStep `json:"step,omitempty"`
+	Task      *tools.SubagentTask `json:"task,omitempty"`
+	StepID    string              `json:"step_id,omitempty"`
+	AgentName string              `json:"agent_name"`
+	Event     string              `json:"event"` // "tool_call" or "tool_result"
+	ToolName  string              `json:"tool_name"`
+	Detail    string              `json:"detail"`
 }
 
 // WebDoneData signals agent completion. Error is a short user-facing summary;
@@ -550,6 +556,7 @@ type WebHandler struct {
 	pendingApproval       map[string]*webPendingApproval
 	pendingToolCalls      []webPendingToolCall
 	activeToolCalls       []webActiveToolCall
+	earlyTasks            map[string]string // parent ID → child that started before the visible tool_call
 	modePromotionCallback func() error
 
 	askUserMu      sync.Mutex
@@ -749,6 +756,10 @@ func (h *WebHandler) emitReleasedToolCall(pending webPendingToolCall) {
 		pending.data.ApprovalGranted = pending.approvalGranted
 	}
 	h.mu.Lock()
+	if pending.name == "subagent" && pending.id != "" {
+		pending.data.ActivityID = h.earlyTasks[pending.id]
+		delete(h.earlyTasks, pending.id)
+	}
 	h.activeToolCalls = append(h.activeToolCalls, webActiveToolCall{
 		id: pending.id, name: pending.name,
 		approvalID: pending.approvalID, approvalResolved: pending.approvalResolved,
@@ -992,6 +1003,48 @@ func (h *WebHandler) OnTodoUpdate() {
 
 // --- Subagent events ---
 
+// Approval can release a parent after a fast child has already finished.
+// Keep only unambiguous, top-level starts for the current turn. Once a row is
+// visible the live event itself carries the binding.
+func (h *WebHandler) rememberEarlyTask(t tools.SubagentTask) {
+	if t.CallID == "" || t.ParentID != "" || t.Kind != "subagent" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, call := range h.activeToolCalls {
+		if call.id == t.CallID && call.name == "subagent" {
+			return
+		}
+	}
+	if h.earlyTasks == nil {
+		h.earlyTasks = make(map[string]string)
+	}
+	if previous, exists := h.earlyTasks[t.CallID]; exists && previous != t.ID {
+		h.earlyTasks[t.CallID] = ""
+	} else if len(h.earlyTasks) < 64 {
+		h.earlyTasks[t.CallID] = t.ID
+	}
+}
+
+// OnTaskActivity preserves the legacy event fields and adds the identity of
+// both the parent invocation and the specific child step.
+func (h *WebHandler) OnTaskActivity(ev tools.SubagentActivity) {
+	t := ev.Task
+	if ev.Event == "start" {
+		h.rememberEarlyTask(t)
+	}
+	if ev.Event == "tool_call" || ev.Event == "tool_result" || ev.Event == "tokens" {
+		h.emit("subagent_progress", WebSubagentProgressData{
+			Task: &t, AgentName: t.Name, Event: ev.Event, Step: ev.Step, StepID: ev.StepID, ToolName: ev.ToolName, Detail: ev.Detail,
+		})
+		return
+	}
+	h.emit("subagent_event", WebSubagentData{
+		Task: &t, Event: ev.Event, Name: t.Name, AgentType: t.AgentType, Done: t.Status.Terminal(), Error: t.Error,
+	})
+}
+
 func (h *WebHandler) OnSubagentEvent(name, agentType string, done bool, result string, err error) {
 	errMsg := ""
 	if err != nil {
@@ -1018,6 +1071,7 @@ func (h *WebHandler) OnAgentDone(err error) {
 	h.mu.Lock()
 	h.pendingToolCalls = nil
 	h.activeToolCalls = nil
+	h.earlyTasks = nil
 	h.mu.Unlock()
 	if err == nil {
 		h.emit("agent_done", WebDoneData{})

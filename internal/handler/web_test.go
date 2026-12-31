@@ -705,3 +705,36 @@ func TestWebHandler_AskUserRoundTrip(t *testing.T) {
 		t.Errorf("expected error resolving an already-answered ask_user id")
 	}
 }
+
+func TestSubagentEarlyBindingSurvivesTerminalBeforeRelease(t *testing.T) {
+	for _, tc := range []struct {
+		ids  []string
+		want string
+	}{
+		{[]string{"fast"}, "fast"},
+		{[]string{"fast", "other"}, ""},
+	} {
+		h := NewWebHandler()
+		for _, id := range tc.ids {
+			task := tools.SubagentTask{ID: id, Name: "review", Kind: "subagent", CallID: "shared"}
+			h.OnTaskActivity(tools.SubagentActivity{Task: task, Event: "start"})
+			task.Status = tools.TaskStatusCompleted
+			h.OnTaskActivity(tools.SubagentActivity{Task: task, Event: "done"})
+		}
+		h.OnToolCall(ToolCallEvent{Name: "subagent", ToolCallID: "shared"})
+		h.NotifyToolInProgress("shared", "subagent", "")
+		var found bool
+		for len(h.Events()) > 0 {
+			event := <-h.Events()
+			if event.Event == "tool_call" {
+				found = true
+				if got := event.Data.(WebToolCallData).ActivityID; got != tc.want {
+					t.Fatalf("binding %q, want %q", got, tc.want)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("missing release")
+		}
+	}
+}

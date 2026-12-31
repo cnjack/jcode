@@ -258,12 +258,14 @@ type BgTaskDoneMsg struct {
 
 // SubagentStartMsg is sent when a subagent begins executing.
 type SubagentStartMsg struct {
-	Name string
-	Type string
+	TaskID string
+	Name   string
+	Type   string
 }
 
 // SubagentDoneMsg is sent when a subagent finishes.
 type SubagentDoneMsg struct {
+	TaskID string
 	Name   string
 	Result string
 	Err    error
@@ -271,6 +273,7 @@ type SubagentDoneMsg struct {
 
 // SubagentProgressMsg is sent for intermediate subagent events (tool calls / results).
 type SubagentProgressMsg struct {
+	TaskID    string
 	AgentName string
 	Event     string // "tool_call" or "tool_result"
 	ToolName  string
@@ -279,6 +282,7 @@ type SubagentProgressMsg struct {
 
 // SubagentTokenUpdateMsg is sent after each model turn to update the subagent's token usage.
 type SubagentTokenUpdateMsg struct {
+	TaskID      string
 	Name        string // subagent name (distinguishes parallel subagents)
 	TotalTokens int64  // cumulative tokens used by the subagent since it started
 }

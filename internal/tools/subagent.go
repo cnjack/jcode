@@ -88,37 +88,40 @@ func (e *Env) NewSubagentTool(deps *SubagentDeps) tool.InvokableTool {
 			roleHelp += fmt.Sprintf(" Its model is fixed to %q.", role.Model)
 		}
 	}
+	params := map[string]*schema.ParameterInfo{
+		"name": {
+			Type: schema.String, Desc: "Short name for the subagent task (1-3 words)", Required: true,
+		},
+		"description": {
+			Type: schema.String, Desc: "Brief description shown in the UI", Required: true,
+		},
+		"prompt": {
+			Type: schema.String, Desc: "Detailed instructions for the subagent. Include all necessary context.", Required: true,
+		},
+		"agent_type": {
+			Type: schema.String,
+			Desc: "Agent type: 'explore' (strictly read-only, default), 'general' (write/execute tools), or 'coordinator' " +
+				"(write/execute tools plus sub-subagents). Choosing general or coordinator requests a one-time delegated-write grant " +
+				"at this parent tool call." + roleHelp,
+			Enum:     agentTypes,
+			Required: false,
+		},
+		"model": {
+			Type: schema.String, Desc: modelDesc, Required: false,
+		},
+	}
+	if deps.TaskManager != nil && e.Depth == 0 {
+		params["run_in_background"] = &schema.ParameterInfo{
+			Type: schema.Boolean, Desc: "Return a session task ID immediately. Use task_get to wait for one or all results before reporting completion.",
+		}
+	}
 	info := &schema.ToolInfo{
 		Name: "subagent",
 		Desc: "Delegate a task to a subagent that runs in its own context. " +
 			"Use for codebase exploration, research, or independent subtasks. " +
 			"The subagent returns only its final answer — intermediate tool calls stay out of your context. " +
 			"Selecting general or coordinator requests a one-time delegated-write grant before the child starts.",
-		ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
-			"name": {
-				Type: schema.String, Desc: "Short name for the subagent task (1-3 words)", Required: true,
-			},
-			"description": {
-				Type: schema.String, Desc: "Brief description shown in the UI", Required: true,
-			},
-			"prompt": {
-				Type: schema.String, Desc: "Detailed instructions for the subagent. Include all necessary context.", Required: true,
-			},
-			"agent_type": {
-				Type: schema.String,
-				Desc: "Agent type: 'explore' (strictly read-only, default), 'general' (write/execute tools), or 'coordinator' " +
-					"(write/execute tools plus sub-subagents). Choosing general or coordinator requests a one-time delegated-write grant " +
-					"at this parent tool call, including when run_in_background=true." + roleHelp,
-				Enum:     agentTypes,
-				Required: false,
-			},
-			"model": {
-				Type: schema.String, Desc: modelDesc, Required: false,
-			},
-			"run_in_background": {
-				Type: schema.Boolean, Desc: "If true, run asynchronously and return a task ID immediately. Check result later with task_get.", Required: false,
-			},
-		}),
+		ParamsOneOf: schema.NewParamsOneOfByParams(params),
 	}
 
 	return &subagentTool{env: e, deps: deps, info: info}
@@ -153,7 +156,7 @@ func newSafeToolMiddleware() adk.ChatModelAgentMiddleware {
 func (m *safeToolMiddleware) WrapInvokableToolCall(
 	ctx context.Context,
 	endpoint adk.InvokableToolCallEndpoint,
-	_ *adk.ToolContext,
+	tc *adk.ToolContext,
 ) (adk.InvokableToolCallEndpoint, error) {
 	return func(ctx context.Context, argumentsInJSON string, opts ...tool.Option) (result string, retErr error) {
 		// Recover from panics so a single buggy tool cannot crash the
@@ -165,6 +168,9 @@ func (m *safeToolMiddleware) WrapInvokableToolCall(
 			}
 		}()
 
+		if tc != nil {
+			ctx = toolpolicy.WithToolCallID(ctx, tc.CallID)
+		}
 		result, err := endpoint(ctx, argumentsInJSON, opts...)
 		if err != nil {
 			// Fatal errors (#16: executor permanently dead) propagate so
@@ -184,7 +190,7 @@ func (m *safeToolMiddleware) WrapInvokableToolCall(
 func (m *safeToolMiddleware) WrapEnhancedInvokableToolCall(
 	ctx context.Context,
 	endpoint adk.EnhancedInvokableToolCallEndpoint,
-	_ *adk.ToolContext,
+	tc *adk.ToolContext,
 ) (adk.EnhancedInvokableToolCallEndpoint, error) {
 	return func(ctx context.Context, argument *schema.ToolArgument, opts ...tool.Option) (result *schema.ToolResult, retErr error) {
 		defer func() {
@@ -194,6 +200,9 @@ func (m *safeToolMiddleware) WrapEnhancedInvokableToolCall(
 			}
 		}()
 
+		if tc != nil {
+			ctx = toolpolicy.WithToolCallID(ctx, tc.CallID)
+		}
 		result, err := endpoint(ctx, argument, opts...)
 		if err != nil {
 			if IsFatal(err) {
@@ -243,6 +252,9 @@ func (s *subagentTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 	if input.Name == "" || input.Prompt == "" {
 		return "", fmt.Errorf("name and prompt are required")
 	}
+	if input.RunInBackground && (s.deps.TaskManager == nil || s.env.Depth != 0) {
+		return "", fmt.Errorf("background subagents are unavailable in this session; omit run_in_background")
+	}
 	roleName := strings.TrimSpace(input.AgentType)
 	if roleName == "" {
 		roleName = AgentTypeExplore
@@ -284,22 +296,23 @@ func (s *subagentTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 	config.Logger().Printf("[subagent] start name=%q type=%s depth=%d model=%q bg=%v",
 		input.Name, roleName, s.env.Depth, modelRef, input.RunInBackground)
 
-	// Record subagent start event to session.
-	if s.deps.Recorder != nil {
-		s.deps.Recorder.RecordSubagentStart(input.Name, roleName)
-	}
-
-	// Notify TUI of subagent start.
-	if s.deps.Notifier != nil {
-		s.deps.Notifier(input.Name, roleName, false, "", nil)
-	}
-
-	// Build the run function that creates and executes the agent.
-	runFn := func(runCtx context.Context) (string, error) {
+	// Snapshot the execution target before returning to the parent. Never
+	// resolve a live parent environment from a detached goroutine.
+	childEnv := s.env.CloneForSubagent()
+	runFn := func(runCtx context.Context) (result string, runErr error) {
+		id, _ := runCtx.Value(taskContextKey{}).(string)
+		callID := toolpolicy.ToolCallIDFromContext(runCtx)
+		if r := s.deps.Recorder; r != nil {
+			r.RecordChildStart(input.Name, roleName, id, callID, input.RunInBackground)
+			defer func() { r.RecordChildResult(input.Name, result, id, callID, runErr) }()
+		}
+		if notify := s.deps.Notifier; notify != nil {
+			notify(input.Name, roleName, false, "", nil)
+			defer func() { notify(input.Name, roleName, true, result, runErr) }()
+		}
 		runCtx = internalmodel.WithProviderSubagent(runCtx)
-		childEnv := s.env.CloneForSubagent()
 		childTools := s.buildTools(childEnv, profile)
-		prompt := subagentSystemPrompt(profile, s.env.Pwd(), s.env.platform)
+		prompt := subagentSystemPrompt(profile, childEnv.Pwd(), childEnv.platform)
 		if roleInstructions != "" {
 			prompt += "\n\n## Custom role: " + roleName + "\n" + roleInstructions
 		}
@@ -335,7 +348,7 @@ func (s *subagentTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 		if err != nil {
 			return "", fmt.Errorf("failed to create subagent: %w", err)
 		}
-		result, runErr := s.runSubagent(runCtx, ag, input, usageModel)
+		result, runErr = s.runSubagent(runCtx, ag, input, usageModel)
 		if s.deps.Tracer != nil {
 			if runErr != nil {
 				s.deps.Tracer.EndChildTrace(runCtx, fmt.Sprintf("error: %v", runErr))
@@ -349,45 +362,18 @@ func (s *subagentTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 		return result, nil
 	}
 
-	// Background async path via TaskManager.
-	if input.RunInBackground && s.deps.TaskManager != nil {
-		task := &SubagentTask{
-			Name:      input.Name,
-			AgentType: roleName,
-			Model:     modelRef,
-			Depth:     s.env.Depth + 1,
-		}
-		taskID, _, err := s.deps.TaskManager.Submit(ctx, task, runFn, true)
-		if err != nil {
-			if s.deps.Notifier != nil {
-				s.deps.Notifier(input.Name, roleName, true, "", err)
-			}
-			return "", fmt.Errorf("failed to submit background task: %w", err)
-		}
-		// Record async launch.
-		if s.deps.Recorder != nil {
-			s.deps.Recorder.RecordSubagentAsync(input.Name, taskID, roleName)
-		}
-		return fmt.Sprintf("Background task started: %s\nUse task_get with task_id=%q to check status and retrieve result.", taskID, taskID), nil
+	if s.deps.TaskManager == nil {
+		return runFn(ctx)
 	}
-
-	// Synchronous execution (default, backward-compatible).
-	result, err := runFn(ctx)
-	if err != nil {
-		if s.deps.Notifier != nil {
-			s.deps.Notifier(input.Name, roleName, true, "", err)
-		}
-		return "", err
+	task := &SubagentTask{
+		Name: input.Name, AgentType: roleName, Model: modelRef, Depth: childEnv.Depth, mayWrite: profile != AgentTypeExplore,
+		CallID: toolpolicy.ToolCallIDFromContext(ctx),
 	}
-
-	config.Logger().Printf("[subagent] done name=%q len=%d", input.Name, len(result))
-	if s.deps.Recorder != nil {
-		s.deps.Recorder.RecordSubagentResult(input.Name, result, nil)
+	id, result, err := s.deps.TaskManager.Submit(ctx, task, runFn, input.RunInBackground)
+	if err != nil || !input.RunInBackground {
+		return result, err
 	}
-	if s.deps.Notifier != nil {
-		s.deps.Notifier(input.Name, roleName, true, result, nil)
-	}
-	return result, nil
+	return fmt.Sprintf("Background task started: %s\nUse task_get with task_id=%q to check status and retrieve result.", id, id), nil
 }
 
 // runSubagent drives the subagent's event loop. It returns the accumulated
@@ -408,8 +394,11 @@ func (s *subagentTool) runSubagent(ctx context.Context, ag *adk.ChatModelAgent, 
 	tokenUsage := &internalmodel.TokenUsage{}
 	ctx = internalmodel.WithTokenTracker(ctx, tokenUsage)
 	reportTokens := func() {
+		_, _, cur := tokenUsage.Get()
+		if s.deps.TaskManager != nil {
+			s.deps.TaskManager.Report(ctx, SubagentActivity{Event: "tokens", Task: SubagentTask{Tokens: cur}})
+		}
 		if s.deps.TokenFn != nil {
-			_, _, cur := tokenUsage.Get()
 			s.deps.TokenFn(input.Name, cur)
 		}
 	}
@@ -470,7 +459,7 @@ func (s *subagentTool) runSubagent(ctx context.Context, ag *adk.ChatModelAgent, 
 		if mo.Role == schema.Tool {
 			toolName := mo.ToolName
 			if !mo.IsStreaming && mo.Message != nil {
-				s.notifyProgress(input.Name, "tool_result", toolName, mo.Message.Content)
+				s.notifyProgress(ctx, input.Name, "tool_result", mo.Message.ToolCallID, toolName, mo.Message.Content)
 			} else if mo.IsStreaming {
 				var sb strings.Builder
 				var toolCallID string
@@ -489,7 +478,7 @@ func (s *subagentTool) runSubagent(ctx context.Context, ag *adk.ChatModelAgent, 
 						}
 					}
 				}
-				s.notifyProgress(input.Name, "tool_result", toolName, sb.String())
+				s.notifyProgress(ctx, input.Name, "tool_result", toolCallID, toolName, sb.String())
 			}
 			continue
 		}
@@ -501,8 +490,8 @@ func (s *subagentTool) runSubagent(ctx context.Context, ag *adk.ChatModelAgent, 
 		if mo.IsStreaming {
 			// Accumulate streaming tool call names and arguments across chunks.
 			type pendingTC struct {
-				name string
-				args strings.Builder
+				id, name string
+				args     strings.Builder
 			}
 			pending := make(map[int]*pendingTC)
 			for {
@@ -518,13 +507,18 @@ func (s *subagentTool) runSubagent(ctx context.Context, ag *adk.ChatModelAgent, 
 					if tc.Index != nil {
 						idx = *tc.Index
 					}
-					if tc.Function.Name != "" {
-						p := &pendingTC{name: tc.Function.Name}
-						p.args.WriteString(tc.Function.Arguments)
+					p := pending[idx]
+					if p == nil {
+						p = &pendingTC{}
 						pending[idx] = p
-					} else if p, ok := pending[idx]; ok {
-						p.args.WriteString(tc.Function.Arguments)
 					}
+					if tc.ID != "" {
+						p.id = tc.ID
+					}
+					if tc.Function.Name != "" {
+						p.name = tc.Function.Name
+					}
+					p.args.WriteString(tc.Function.Arguments)
 				}
 				if chunk.Content != "" {
 					assistantText.WriteString(chunk.Content)
@@ -532,14 +526,14 @@ func (s *subagentTool) runSubagent(ctx context.Context, ag *adk.ChatModelAgent, 
 			}
 			// Notify accumulated tool calls (progress only, not recorded to session).
 			for _, p := range pending {
-				s.notifyProgress(input.Name, "tool_call", p.name, p.args.String())
+				s.notifyProgress(ctx, input.Name, "tool_call", p.id, p.name, p.args.String())
 			}
 			reportTokens()
 		} else if mo.Message != nil {
 			// Forward tool call events (progress only, not recorded to session).
 			for _, tc := range mo.Message.ToolCalls {
 				if tc.Function.Name != "" {
-					s.notifyProgress(input.Name, "tool_call", tc.Function.Name, tc.Function.Arguments)
+					s.notifyProgress(ctx, input.Name, "tool_call", tc.ID, tc.Function.Name, tc.Function.Arguments)
 				}
 			}
 			if mo.Message.Content != "" {
@@ -549,11 +543,14 @@ func (s *subagentTool) runSubagent(ctx context.Context, ag *adk.ChatModelAgent, 
 		}
 	}
 
-	return assistantText.String(), nil
+	return assistantText.String(), ctx.Err()
 }
 
 // notifyProgress sends an intermediate progress event to the TUI if a ProgressFn is set.
-func (s *subagentTool) notifyProgress(agentName, event, toolName, detail string) {
+func (s *subagentTool) notifyProgress(ctx context.Context, agentName, event, stepID, toolName, detail string) {
+	if s.deps.TaskManager != nil {
+		s.deps.TaskManager.Report(ctx, SubagentActivity{Event: event, StepID: stepID, ToolName: toolName, Detail: detail})
+	}
 	if s.deps.ProgressFn != nil {
 		s.deps.ProgressFn(agentName, event, toolName, detail)
 	}
@@ -592,14 +589,7 @@ func (s *subagentTool) buildTools(childEnv *Env, agentType string) []tool.BaseTo
 		if childEnv.CanNest() {
 			tools = append(tools, childEnv.NewSubagentTool(s.deps))
 		}
-		// Add task management tools if a TaskManager is available.
-		if s.deps.TaskManager != nil {
-			tools = append(tools,
-				NewTaskListTool(s.deps.TaskManager),
-				NewTaskGetTool(s.deps.TaskManager),
-				NewTaskStopTool(s.deps.TaskManager),
-			)
-		}
+		// A nested coordinator cannot inspect or cancel the parent's other tasks.
 	}
 
 	return tools
@@ -631,10 +621,8 @@ Report your findings in a structured format.`
 		return base + `You are a coordinator subagent. Your job is to:
 - Break down the task into smaller subtasks
 - Delegate subtasks to child subagents using the subagent tool
-- Use run_in_background=true for independent parallel tasks
-- Monitor task progress with task_list and task_get
-- Synthesize results from all subtasks into a final answer
-- Stop any stuck tasks with task_stop`
+- Delegate independent work in the same batch where possible
+- Wait for the delegated calls to return, then synthesize their results`
 	}
 	return base
 }

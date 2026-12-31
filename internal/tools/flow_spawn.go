@@ -40,6 +40,13 @@ type FlowSpawnDeps struct {
 	AgentRoles   map[string]config.AgentRoleConfig
 }
 
+func flowRoleName(raw string) string {
+	if name := strings.TrimSpace(raw); name != "" {
+		return name
+	}
+	return AgentTypeExplore
+}
+
 // NewFlowSpawn builds the flow.SpawnFunc used by the CLI/TUI/web/ACP frontends. It
 // reuses the adk agent machinery: a fresh child Env, tools chosen by agent type,
 // and the session's model factory (spec.Model overrides; "" = session default).
@@ -48,10 +55,7 @@ func NewFlowSpawn(deps FlowSpawnDeps) flow.SpawnFunc {
 		if deps.Env == nil || deps.ModelFactory == nil {
 			return flow.AgentResult{}, fmt.Errorf("flow spawn: Env and ModelFactory are required")
 		}
-		roleName := strings.TrimSpace(spec.AgentType)
-		if roleName == "" {
-			roleName = AgentTypeExplore
-		}
+		roleName := flowRoleName(spec.AgentType)
 		profile := roleName
 		instructions := ""
 		modelRef := spec.Model

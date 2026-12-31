@@ -34,6 +34,9 @@ var commandToolPolicies = map[string]commandToolPolicy{
 		"session.question", allModes, tuiAndWebTransports, "interactive",
 	),
 	"load_skill": directPolicy("skills", normalMode, "read"),
+	"task_get":   directPolicy("delegation.subagent", allModes, "read"),
+	"task_list":  deferredPolicy("delegation.subagent", allModes, "read"),
+	"task_stop":  deferredPolicy("delegation.subagent", normalMode, "orchestration"),
 	"subagent":   directPolicy("delegation.subagent", normalMode, "orchestration"),
 	"show_artifact": scopedDirectPolicy(
 		"web.artifact", allModes, webTransport, "read",

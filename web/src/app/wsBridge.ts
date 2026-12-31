@@ -166,6 +166,7 @@ export function createWSHandlers(
           operationID: d.operation_id,
           approvalID: d.approval_id,
           approvalGranted: d.approval_granted,
+          activityID: d.activity_id,
         }),
       )
     },
@@ -300,12 +301,12 @@ export function createWSHandlers(
       if (d.auto_approve) dispatch(modelActions.setMode('full_access'))
       else if (getState().model.mode === 'full_access') dispatch(modelActions.setMode('approval'))
     },
-    onSubagentProgress: (d) =>
-      dispatch(chatActions.addSubagentProgress({
-        event: d.event,
-        toolName: d.tool_name,
-        detail: d.detail,
-      })),
+    onSubagentEvent: (d) => {
+      if (d.task) dispatch(chatActions.activityReceived({ task: d.task }))
+    },
+    onSubagentProgress: (d) => {
+      if (d.task) dispatch(chatActions.activityReceived({ task: d.task, step: d.step }))
+    },
     onUserMessage: (d) => {
       if (d.local_echo) return
       const sid = getState().session.currentSessionId
