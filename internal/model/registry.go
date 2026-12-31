@@ -94,14 +94,21 @@ func (m *RegistryModel) SupportsImageInput() bool {
 // providers/models merged at runtime are not visible here — callers should
 // treat a miss as "unknown", not "absent".
 func lookupStaticModel(providerID, modelID string) *RegistryModel {
-	prov, ok := generatedProviders[providerID]
-	if !ok {
+	return lookupProviderModel(generatedProviders[providerID], providerID, modelID)
+}
+
+// Keep exact user-defined IDs available. A retired catalog ID must never
+// select a different, similarly named model via the compatibility lookup.
+func lookupProviderModel(prov *RegistryProvider, providerID, modelID string) *RegistryModel {
+	if prov == nil || modelID == "" {
 		return nil
 	}
 	if m, ok := prov.Models[modelID]; ok {
 		return m
 	}
-	// Mirror LookupModel's partial matching for prefixed model ids.
+	if retiredModels[providerID][modelID] {
+		return nil
+	}
 	for mid, m := range prov.Models {
 		if strings.HasSuffix(mid, "/"+modelID) || strings.HasPrefix(mid, modelID) {
 			return m
@@ -439,22 +446,9 @@ func (r *ModelRegistry) Load() (map[string]*RegistryProvider, error) {
 // LookupModel finds a model by "provider/model" identifier.
 // Returns the provider info, model info, and whether it was found.
 func (r *ModelRegistry) LookupModel(providerID, modelID string) (*RegistryProvider, *RegistryModel, bool) {
-	prov, ok := r.providers[providerID]
-	if !ok {
-		return nil, nil, false
-	}
-
-	model, ok := prov.Models[modelID]
-	if !ok {
-		// Try partial match for model names with prefixes
-		for mid, m := range prov.Models {
-			if strings.HasSuffix(mid, "/"+modelID) || strings.HasPrefix(mid, modelID) {
-				return prov, m, true
-			}
-		}
-		return prov, nil, false
-	}
-	return prov, model, true
+	prov := r.providers[providerID]
+	model := lookupProviderModel(prov, providerID, modelID)
+	return prov, model, model != nil
 }
 
 // GetModelContextLimit returns the context limit for a model looked up via registry.
@@ -700,10 +694,9 @@ var recommendedModels = map[string]map[string]bool{
 		"deepseek-v4.1-flash": true,
 		"glm-5.3":             true,
 	},
-	// Hunyuan line is unchanged since 2026-03; the reasoning flagship is the
-	// newest model in the coding plan.
+	// The coding plan now lists only its tool-capable Auto endpoint.
 	"tencent-coding-plan": {
-		"hunyuan-2.0-thinking": true,
+		"tc-code-latest": true,
 	},
 	// hy4 is still a preview, so the stable Hy3 is the mainline pick.
 	"tencent-tokenhub": {
@@ -752,7 +745,8 @@ var retiredModels = map[string]map[string]bool{
 		"deepseek-v4-flash-vision-exp": true,
 	},
 	"alibaba-cn": {
-		"deepseek-v4-flash": true,
+		"deepseek-v4-flash":      true,
+		"deepseek-v4-flash-0731": true,
 	},
 	"openrouter": {
 		"deepseek/deepseek-v4-flash":            true,

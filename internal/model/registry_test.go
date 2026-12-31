@@ -178,6 +178,9 @@ func TestRetiredModelsStayRemoved(t *testing.T) {
 	reg := NewModelRegistry()
 	for provID, models := range retiredModels {
 		for modelID := range models {
+			if got := lookupStaticModel(provID, modelID); got != nil {
+				t.Errorf("static lookup for retired %s/%s returned %s", provID, modelID, got.ID)
+			}
 			if prov, m, ok := reg.LookupModel(provID, modelID); ok {
 				t.Errorf("retired model %s/%s still resolves (provider=%v model=%v)", provID, modelID, prov != nil, m != nil)
 			}
@@ -185,6 +188,34 @@ func TestRetiredModelsStayRemoved(t *testing.T) {
 	}
 	if _, ok := knownModels["deepseek-v4-flash"]; ok {
 		t.Error("retired deepseek-v4-flash is still in the knownModels fallback")
+	}
+}
+
+func TestRetiredIdentifierCannotSelectNewVariant(t *testing.T) {
+	const provider, retired = "alibaba-cn", "deepseek-v4-flash"
+	const variant = retired + "-future"
+	reg := NewModelRegistry()
+	models := reg.GetProvider(provider).Models
+	models[variant] = &RegistryModel{ID: variant}
+	if _, got, ok := reg.LookupModel(provider, retired); ok || got != nil {
+		t.Fatalf("retired ID resolved to %+v", got)
+	}
+	if _, got, ok := reg.LookupModel(provider, variant); !ok || got.ID != variant {
+		t.Fatal("an explicit non-retired ID must still work")
+	}
+	// A user may still have an exact model of this name on their own endpoint.
+	reg.MergeConfigProviders(map[string]*config.ProviderConfig{
+		provider: {CustomModels: []config.CustomModelConfig{{ID: retired, Name: "Custom"}}},
+	})
+	if _, got, ok := reg.LookupModel(provider, retired); !ok || got.Name != "Custom" {
+		t.Fatal("the explicitly configured model must take precedence over fallback rules")
+	}
+}
+
+func TestTencentCodingPlanDefault(t *testing.T) {
+	reg := NewModelRegistry()
+	if got := reg.PickDefaultModel("tencent-coding-plan"); got != "tc-code-latest" {
+		t.Fatalf("first-run model = %q, want tc-code-latest", got)
 	}
 }
 
