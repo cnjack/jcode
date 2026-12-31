@@ -536,7 +536,7 @@ function AutomationEditor({
 
   return (
     <div
-      className="fixed inset-0 z-[var(--z-modal)] grid place-items-center p-6"
+      className="fixed inset-0 z-[var(--z-modal)] grid grid-cols-[minmax(0,1fr)] place-items-center p-3 sm:p-6"
       style={{ background: 'color-mix(in srgb, var(--color-background) 55%, transparent)', backdropFilter: 'blur(3px)' }}
       onClick={onClose}
     >
@@ -776,11 +776,11 @@ function AutomationEditor({
           {error && <p className="text-xs text-[var(--color-destructive)]">{error}</p>}
         </div>
 
-        <footer className="flex items-center justify-between gap-3 rounded-b-[var(--radius-2xl)] border-t border-[var(--color-border)] bg-[var(--color-muted)] px-5 py-3">
-          <span className="min-w-0 flex-1 text-[11px] text-[var(--color-muted-foreground)]">
+        <footer className="flex shrink-0 items-center justify-end gap-3 rounded-b-[var(--radius-2xl)] border-t border-[var(--color-border)] bg-[var(--color-muted)] px-3 py-3 sm:px-5">
+          <span className="hidden min-w-0 flex-1 text-[11px] text-[var(--color-muted-foreground)] sm:block">
             {!editing && t('automations.editor.footerHint')}
           </span>
-          <div className="flex flex-shrink-0 gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
             <button
               type="button"
               onClick={onClose}
@@ -976,10 +976,10 @@ export function AutomationsView({
 
   return (
     <div className="page-surface flex min-h-0 flex-1 flex-col">
-      <header className="flex h-[var(--header-height)] shrink-0 items-center gap-2 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4">
+      <header className="flex min-h-[var(--header-height)] shrink-0 flex-wrap items-center gap-2 border-b border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-2">
         <SparklesIcon className="h-4 w-4 text-[var(--color-primary)]" />
         <h1 className="flex-1 text-sm font-medium">{t('nav.automations')}</h1>
-        <div className="flex gap-0.5 rounded-full bg-[var(--color-muted)] p-0.5">
+        <div className="flex gap-0.5 rounded-full bg-[var(--color-muted)] p-0.5 max-sm:order-last max-sm:w-full max-sm:[&>button]:flex-1">
           <button
             type="button"
             onClick={() => setView('list')}
@@ -1054,7 +1054,7 @@ export function AutomationsView({
                 </p>
 
                 {/* ── Cards ── */}
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3.5 pb-1.5">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(min(300px,100%),1fr))] gap-3.5 pb-1.5">
                   {items.map((a) => {
                     const cs = cardState(a)
                     const ownerConversation = a.owner_session_id
@@ -1297,7 +1297,7 @@ export function AutomationsView({
               <p className="py-[18px] text-[13px] leading-relaxed text-[var(--color-muted-foreground)]">
                 {t('automations.templatesLede')}
               </p>
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3.5 pb-6">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(min(300px,100%),1fr))] gap-3.5 pb-6">
                 {templates.map((tpl) => (
                   <button
                     key={tpl.id}

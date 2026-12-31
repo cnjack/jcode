@@ -57,7 +57,7 @@ import {
   type FreshTaskTarget,
 } from './app/startup'
 import { triggerKindLabel, type AutomationRun } from './lib/automation'
-import { Sidebar } from './components/Sidebar'
+import { WorkspaceNavigation } from './components/WorkspaceNavigation'
 import { ChatView } from './components/ChatView'
 import { AutomationsView } from './components/AutomationsView'
 import { CloudMobileView } from './components/CloudMobileView'
@@ -494,7 +494,7 @@ function Shell({ activeView }: { activeView: 'chat' | 'automations' | 'cloud-mob
 
           {/* Settings owns its own navigation rail and back action, so the
               conversation sidebar should only accompany workspace views. */}
-          {activeView !== 'settings' && <Sidebar />}
+          {activeView !== 'settings' && <WorkspaceNavigation />}
 
           {/* Main column: the chat/page surface is an inset rounded card with
               breathing room; its left corners are fully rounded because the

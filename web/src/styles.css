@@ -217,6 +217,64 @@ select:focus-visible {
   background: transparent;
 }
 
+.workspace-nav:not([hidden]),
+.workspace-nav-panel {
+  display: contents;
+}
+
+@media (max-width: 899px) {
+  /* On desktop the titlebar is positioned after the sidebar. Reserve just
+     the opener and the native macOS window controls while the rail floats. */
+  .app-shell { --sidebar-width: 50px; }
+  html.is-tauri-macos .app-shell { --sidebar-width: 136px; }
+  .workspace-nav-trigger:not([hidden]) {
+    position: absolute;
+    top: 2px;
+    left: 8px;
+    z-index: 46;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 44px;
+    min-width: 44px;
+    padding-inline: 10px;
+    font-size: 13px;
+    font-weight: 500;
+    border-radius: var(--radius-lg);
+  }
+  .workspace-nav-trigger:hover { background: var(--color-muted); }
+  html.is-tauri-macos .workspace-nav-trigger { left: 94px; }
+  html.is-tauri .workspace-nav-trigger span,
+  html.is-tauri-macos .workspace-nav-trigger span { display: none; }
+  .workspace-nav:not([hidden]) {
+    display: flex;
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-modal);
+    background: var(--backdrop);
+  }
+  .workspace-nav-panel {
+    display: flex;
+    flex-direction: column;
+    width: min(20rem, calc(100vw - 48px));
+    padding-block: env(safe-area-inset-top, 0px) env(safe-area-inset-bottom, 0px);
+    background: var(--color-background);
+    box-shadow: var(--shadow-xl);
+  }
+  html.is-tauri-macos .workspace-nav-panel { padding-top: 28px; }
+  .workspace-nav-panel .sb-root { width: 100%; flex: 1; min-height: 0; }
+  .app-shell .workspace-nav-panel .sb-header { padding-top: 0; }
+  .workspace-nav-panel :is(.sb-nav-row, .sb-task-row, .sb-project-row) { min-height: 44px; }
+  .workspace-nav-panel :is(.sb-task-menu-btn, .sb-project-add) {
+    width: 36px;
+    height: 36px;
+    margin-block: -5px;
+    opacity: 1;
+  }
+  .workspace-main :is(.chat-panel, .page-surface) { margin-inline: 6px; margin-bottom: 6px; }
+}
+
 /* Chat + secondary pages: inset rounded surface (包裹感). Full 2xl radius
    on ALL corners — including top-left / bottom-left — because the sidebar
    sits outside this card (not sharing a frame). */
@@ -714,10 +772,6 @@ select:focus-visible {
 }
 
 @media (max-width: 640px) {
-  .chat-panel,
-  .page-surface {
-    margin: 2px 8px 8px;
-  }
   .welcome-title {
     font-size: 24px;
   }
