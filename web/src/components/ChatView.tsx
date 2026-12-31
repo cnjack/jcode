@@ -109,6 +109,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
   }
   const workspaceKind = useAppSelector((s) => s.session.workspaceKind)
   const composer = useProductComposerHost()
+  const attachmentDraft = useMemo(() => ({}), [taskId, composer.delivery?.scope])
   const [worktreeFor, setWorktreeFor] = useState('')
   const host = useMemo(() => ({
     ...composer,
@@ -216,7 +217,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
         <div className="welcome-composer z-[2] w-full max-w-4xl px-5">
           <RemoteConnectionNotice />
           {worktrees}
-          <ChatInput host={host} elevated pickerPlacement="bottom" onSent={() => { /* timeline auto-follows */ }} />
+          <ChatInput host={host} attachmentDraft={attachmentDraft} elevated pickerPlacement="bottom" onSent={() => { /* timeline auto-follows */ }} />
         </div>
         {/* Bottom half balances the center */}
         <div className="min-h-0 flex-1" aria-hidden="true" />
@@ -249,7 +250,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
         {/* Goal pill floats behind the composer; composer sits on top (higher z-index). */}
         <GoalBanner host={host} />
         <div className={pendingAskUser ? 'hidden' : undefined} aria-hidden={pendingAskUser ? true : undefined}>
-          <ChatInput host={host} onSent={() => { /* timeline auto-follows via useStreamFollow */ }} />
+          <ChatInput host={host} attachmentDraft={attachmentDraft} onSent={() => { /* timeline auto-follows via useStreamFollow */ }} />
         </div>
         {pendingAskUser && (
           <AskUserCard

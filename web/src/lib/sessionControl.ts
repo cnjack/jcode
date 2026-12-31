@@ -6,6 +6,7 @@ export interface SessionControl {
   epoch: string
   owner: string
   expires_at: number
+  server_time?: number
   request_id?: string
   requester?: string
   request_until?: number
@@ -111,11 +112,19 @@ export class SessionControls {
     const action = requested ?? (prev?.epoch ? 'status' : 'join')
     const headers = this.headers(id)
     if (action === 'join') headers.delete('X-Jcode-Epoch')
+    const started = Date.now()
     const op = send(id, action, prev?.request_id, headers).then(v => {
       if (this.busy.get(id) !== op) return undefined
       if (v.session_id !== id || !v.epoch || !Number.isFinite(v.expires_at)) throw new Error('Invalid session control response')
-      this.views.set(id, v)
-      return v
+      // Translate server durations to the local clock conservatively, using
+      // request start to avoid extending a lease by the network round trip.
+      const local = Number.isFinite(v.server_time) ? {
+        ...v,
+        expires_at: started + (v.expires_at - v.server_time!),
+        request_until: v.request_until ? started + (v.request_until - v.server_time!) : undefined,
+      } : v
+      this.views.set(id, local)
+      return local
     }).catch(() => {
       if (this.busy.get(id) === op) {
         this.views.set(id, { state: 'unavailable', session_id: id, owner: '', epoch: '', expires_at: 0 })

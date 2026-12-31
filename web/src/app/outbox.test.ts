@@ -47,6 +47,48 @@ afterEach(() => {
 })
 
 describe('durable task outbox', () => {
+  it('takes the epoch before the async save and drains all stale entries as an observer', async () => {
+    const { box, chat, deliveryScope, db } = fixture()
+    let complete!: () => void
+    deliveryScope.mockImplementationOnce(() => new Promise(resolve => {
+      complete = () => resolve({ scope })
+    }))
+    let observer = false
+    sessionControls.configure(true, async id => ({
+      session_id: id, state: observer ? 'observer' : 'controller', owner: 'Desktop',
+      epoch: observer ? 'next' : 'old', expires_at: Date.now() + 60000,
+    }))
+    await sessionControls.refresh(sid)
+    const a = box.enqueue(sid, { text: 'old-a' })
+    const b = box.enqueue(sid, { text: 'old-b' })
+    observer = true
+    await sessionControls.refresh(sid)
+    complete()
+    await Promise.all([a,b])
+    await vi.waitFor(async () => {
+      const [row] = await db.list(scope)
+      expect(row.items.map(i => [i.state, i.controlEpoch])).toEqual([['draft','old'],['draft','old']])
+    })
+    expect(chat).not.toHaveBeenCalled()
+  })
+
+  it('continues with the next eligible message after returning old heads to drafts', async () => {
+    const { box, db, chat } = fixture()
+    sessionControls.configure(true, async id => ({
+      session_id: id, state: 'controller', epoch: 'new', expires_at: Date.now() + 60000, owner: 'Desktop',
+    }))
+    await sessionControls.refresh(sid)
+    await db.update(scope, sid, row => {
+      for (const id of ['old-1','old-2','new']) row.items.push({
+        id, state: 'queued', text: id, controlEpoch: id.slice(0, 3),
+      })
+    })
+    await box.start()
+    box.wake(sid)
+    await wait(() => expect(chat).toHaveBeenCalledTimes(1))
+    expect(chat.mock.calls[0]).toContain('new')
+  })
+
   it('checks the old receipt and restores an unsent message to drafts after handoff', async () => {
     const { box, chat, head, receipt } = fixture()
     let epoch = 'initial'

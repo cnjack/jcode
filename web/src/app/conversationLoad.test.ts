@@ -570,6 +570,18 @@ describe('conversation loading state', () => {
     })
   })
 
+  it('preserves live text received after a gap snapshot was captured', async () => {
+    store.dispatch(sessionActions.setCurrentSession('session-old'))
+    const freshHistory = deferred<SessionEntry[]>()
+    vi.spyOn(api, 'session').mockReturnValue(freshHistory.promise)
+    const refresh = store.dispatch(loadSession({ uuid: 'session-old', background: true, recoverGap: true }))
+    store.dispatch(chatActions.appendAgentText('live tail'))
+    freshHistory.resolve(history('stale replay'))
+    await refresh
+    expect(JSON.stringify(store.getState().chat.timeline)).toContain('live tail')
+    expect(JSON.stringify(store.getState().chat.timeline)).not.toContain('stale replay')
+  })
+
   it('guards a background history repair from overwriting a newer navigation', async () => {
     store.dispatch(sessionActions.setCurrentSession('session-old'))
     store.dispatch(chatActions.addMessage({ role: 'user', content: 'keep me' }))

@@ -156,8 +156,12 @@ func (s *Server) serveTerminal(w http.ResponseWriter, r *http.Request, p *ptySes
 		if positioned && binding.Session == "" {
 			return
 		}
+		// Serialize before admission so a second paste cannot extend a blocked
+		// writer's deadline. A waiting viewer must prove ownership again.
+		p.input.Lock()
 		end := s.controls.begin(p.ownerID, binding.Client, binding.Epoch)
 		if end == nil {
+			p.input.Unlock()
 			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4003, "session control changed"), time.Now().Add(time.Second))
 			return
 		}
@@ -167,6 +171,7 @@ func (s *Server) serveTerminal(w http.ResponseWriter, r *http.Request, p *ptySes
 			_, err = p.backend.Write(msg)
 		}
 		end()
+		p.input.Unlock()
 		if err != nil {
 			return
 		}

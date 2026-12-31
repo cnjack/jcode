@@ -57,6 +57,7 @@ type controlView struct {
 	Epoch        string `json:"epoch"`
 	Owner        string `json:"owner"`
 	Expires      int64  `json:"expires_at"`
+	ServerTime   int64  `json:"server_time"`
 	RequestID    string `json:"request_id,omitempty"`
 	Requester    string `json:"requester,omitempty"`
 	RequestUntil int64  `json:"request_until,omitempty"`
@@ -172,7 +173,7 @@ func (b *controlBook) change(sid, client, epoch string, cmd controlAction) (cont
 	default:
 		return view, false, errControlChanged
 	}
-	view = controlView{Session: sid, State: "observer", Epoch: l.epoch, Owner: l.label, Expires: l.until.UnixMilli()}
+	view = controlView{Session: sid, State: "observer", Epoch: l.epoch, Owner: l.label, Expires: l.until.UnixMilli(), ServerTime: now.UnixMilli()}
 	switch {
 	case !now.Before(l.until):
 		view.State = "expired"

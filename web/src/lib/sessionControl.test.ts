@@ -6,6 +6,18 @@ const grant = (epoch = 'initial'): SessionControl => ({
 })
 
 describe('session control', () => {
+  it('anchors host deadlines to the request even when client and host clocks differ', async () => {
+    const access = new SessionControls()
+    access.configure(true, async () => ({
+      ...grant('clock'), server_time: 1000, expires_at: 91000, request_until: 61000,
+    }))
+    const start = Date.now()
+    await access.refresh('task')
+    expect(access.canWrite('task')).toBe(true)
+    expect(access.view('task')?.expires_at).toBeGreaterThanOrEqual(start + 90000)
+    expect(access.view('task')?.request_until).toBeGreaterThanOrEqual(start + 60000)
+  })
+
   it('discards a late grant even when the same transport is reused after logout', async () => {
     const access = new SessionControls()
     let release!: (v: SessionControl) => void

@@ -209,3 +209,16 @@ func TestSessionEventResumeAndGap(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func TestSessionControlEffortRejectsRemovedTask(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	s, _, _ := newTaskScopedControlServer(t)
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"provider":"a","model":"b","effort":"high"}`))
+	req.Header.Set(sessionHeader, "removed")
+	w := httptest.NewRecorder()
+	s.handleSetModelEffort(w, req)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("got %d: %s", w.Code, w.Body.String())
+	}
+}

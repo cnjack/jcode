@@ -12,7 +12,7 @@ export function SessionControlBar({ id, visible }: { id: string; visible: boolea
   const view = controls.view(id)
   const state = view?.state
   useEffect(() => {
-    if (state === 'controller') outbox.wake(id)
+    if (view?.epoch) outbox.wake(id)
   }, [id, state, view?.epoch])
   useEffect(() => {
     controls.focus(id)

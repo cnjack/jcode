@@ -126,6 +126,36 @@ export function TerminalPanel({ task, onClose }: Props) {
         }
       }
     }
+    let waitingForShell = false
+    async function discover() {
+      try {
+        const existing = await api.ptyList(task)
+        if (!term) return
+        if (!existing.sessions.length && !writable) {
+          if (!waitingForShell) term.writeln(t('handoff.noShell'))
+          waitingForShell = true
+          timer = setTimeout(discover, 2500)
+          return
+        }
+        const id = existing.sessions[0] || (await api.ptyCreate(task)).id
+        if (!term) return
+        currentID.current = id
+        term.onData(data => {
+          if (ws?.readyState === WebSocket.OPEN && controls.canWrite(task)) {
+            ws.send(new TextEncoder().encode(data))
+          }
+        })
+        connectWS(id)
+      } catch (err: unknown) {
+        if (!term) return
+        if (!writable) {
+          timer = setTimeout(discover, 5000)
+          return
+        }
+        const msg = err instanceof Error ? err.message : String(err)
+        term.writeln(t('terminal.failedCreate', { msg }))
+      }
+    }
     async function init() {
       term = new Terminal({
         cursorBlink: true,
@@ -151,26 +181,7 @@ export function TerminalPanel({ task, onClose }: Props) {
       })
       themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
 
-      try {
-        const existing = await api.ptyList(task)
-        if (!term) return
-        if (!existing.sessions.length && !writable) {
-          term.writeln(t('handoff.noShell'))
-          return
-        }
-        const id = existing.sessions[0] || (await api.ptyCreate(task)).id
-        if (!term) return
-        currentID.current = id
-        term.onData(data => {
-          if (ws?.readyState === WebSocket.OPEN && controls.canWrite(task)) {
-            ws.send(new TextEncoder().encode(data))
-          }
-        })
-        connectWS(id)
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err)
-        term?.writeln(t('terminal.failedCreate', { msg }))
-      }
+      await discover()
     }
 
     void init()

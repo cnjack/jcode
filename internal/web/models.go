@@ -1028,7 +1028,13 @@ func (s *Server) handleSetModelEffort(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	endWrite := s.engineWrite(w, r, s.resolveEngine(r.Header.Get(sessionHeader)))
+	sid := r.Header.Get(sessionHeader)
+	eng := s.resolveEngine(sid)
+	if sid != "" && eng == nil {
+		writeJSON(w, 404, map[string]string{"error": "task not found"})
+		return
+	}
+	endWrite := s.engineWrite(w, r, eng)
 	if endWrite == nil {
 		return
 	}

@@ -78,6 +78,8 @@ import type {
 // ─── Props ──────────────────────────────────────────────────────────────────
 
 export interface ProductChatInputProps {
+  /** Optional host-owned, in-memory handoff buffer. Never serialized to browser storage. */
+  attachmentDraft?: { current?: { key: string; images: RuntimeChatImage[]; files: PendingDroppedFile[] } }
   /** Host state + actions projection (see host.ts). */
   host: ProductComposerHost
   /** Fired when the user dispatches a message (sent now or queued mid-turn). */
@@ -308,6 +310,7 @@ function slashTokenAt(text: string, cursor: number): { start: number; filter: st
 
 export function ChatInput({
   host,
+  attachmentDraft,
   onSent,
   pickerPlacement = 'top',
   elevated = false,
@@ -351,8 +354,19 @@ export function ChatInput({
     : currentSessionId
   const [input, setInput] = useState(() => readDraft(draftKey))
   /** Pending vision images — same shape as the ChatRuntime `ChatImage` / AttachmentList. */
-  const [pendingImages, setPendingImages] = useState<RuntimeChatImage[]>([])
-  const [pendingFiles, setPendingFiles] = useState<PendingDroppedFile[]>([])
+  const restored = attachmentDraft?.current?.key === draftKey ? attachmentDraft.current : undefined
+  const [pendingImages, setPendingImages] = useState<RuntimeChatImage[]>(() => restored?.images ?? [])
+  const [pendingFiles, setPendingFiles] = useState<PendingDroppedFile[]>(() => restored?.files ?? [])
+  // Capture only attachments for the current draft. A workspace switch must
+  // not copy the previous render's files into the incoming session.
+  const attachmentKey = useRef(draftKey)
+  useLayoutEffect(() => {
+    const same = attachmentKey.current === draftKey
+    attachmentKey.current = draftKey
+    if (attachmentDraft && same) {
+      attachmentDraft.current = { key: draftKey, images: pendingImages, files: pendingFiles }
+    }
+  }, [draftKey, pendingImages, pendingFiles, attachmentDraft])
   const [isUploadingFiles, setIsUploadingFiles] = useState(false)
   const [showSlashMenu, setShowSlashMenu] = useState(false)
   const [slashFilter, setSlashFilter] = useState('')
@@ -610,6 +624,11 @@ export function ChatInput({
           files: pendingFiles.map(item => ({ name: item.name, file: item.file, path: item.path || item.uploadedPath })),
         }, draft)
         if (!saved) return
+        if (attachmentDraft?.current?.key === draftKey) {
+          const pending = attachmentDraft.current
+          pending.images = pending.images.filter(image => !pendingImages.includes(image))
+          pending.files = pending.files.filter(file => !pendingFiles.includes(file))
+        }
         // A switch flushes the old text, and may already have flushed a
         // newer draft under the same key by the time this promise resolves.
         if (readDraft(draftKey) === input) writeDraft(draftKey, '')
@@ -703,7 +722,7 @@ export function ChatInput({
     setPendingFiles([])
     setShowSlashMenu(false)
     onSent?.()
-  }, [actions, currentSessionId, draftKey, goal, goalConflict, host.delivery, host.uploadDroppedFile, input, isRunning, isUploadingFiles, onSent, pendingFiles, pendingImages, strings, sendDisabled])
+  }, [actions, attachmentDraft, currentSessionId, draftKey, goal, goalConflict, host.delivery, host.uploadDroppedFile, input, isRunning, isUploadingFiles, onSent, pendingFiles, pendingImages, strings, sendDisabled])
 
   // ─── Model / mode selection ───────────────────────────────────────────────
 

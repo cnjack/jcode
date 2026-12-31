@@ -31,6 +31,7 @@ type ptyBackend interface {
 
 // ptySession represents a running terminal session.
 type ptySession struct {
+	input   sync.Mutex
 	id      string
 	ownerID string // task id that created it, so a project/remote switch only closes its own
 	backend ptyBackend
@@ -90,6 +91,12 @@ func (m *ptyManager) create(workDir, ownerID string) (string, error) {
 		return "", err
 	}
 
+	ptmx, err = deadlinePTY(ptmx)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return "", err
+	}
 	backend := &localPTYBackend{cmd: cmd, ptmx: ptmx}
 	id := m.register(ownerID, backend)
 
@@ -252,8 +259,16 @@ type localPTYBackend struct {
 	ptmx *os.File
 }
 
-func (b *localPTYBackend) Read(p []byte) (int, error)  { return b.ptmx.Read(p) }
-func (b *localPTYBackend) Write(p []byte) (int, error) { return b.ptmx.Write(p) }
+func (b *localPTYBackend) Read(p []byte) (int, error) { return b.ptmx.Read(p) }
+
+const terminalWriteTimeout = 3 * time.Second
+
+func (b *localPTYBackend) Write(p []byte) (int, error) {
+	if err := b.ptmx.SetWriteDeadline(time.Now().Add(terminalWriteTimeout)); err != nil {
+		return 0, err
+	}
+	return b.ptmx.Write(p)
+}
 func (b *localPTYBackend) Resize(cols, rows uint16) error {
 	return pty.Setsize(b.ptmx, &pty.Winsize{Cols: cols, Rows: rows})
 }
@@ -272,10 +287,17 @@ type dockerPTYBackend struct {
 	exec   *tools.DockerExecutor // owns a container ref for the terminal's lifetime
 }
 
-func (b *dockerPTYBackend) Read(p []byte) (int, error)  { return b.att.Reader.Read(p) }
-func (b *dockerPTYBackend) Write(p []byte) (int, error) { return b.att.Conn.Write(p) }
+func (b *dockerPTYBackend) Read(p []byte) (int, error) { return b.att.Reader.Read(p) }
+func (b *dockerPTYBackend) Write(p []byte) (int, error) {
+	if err := b.att.Conn.SetWriteDeadline(time.Now().Add(terminalWriteTimeout)); err != nil {
+		return 0, err
+	}
+	return b.att.Conn.Write(p)
+}
 func (b *dockerPTYBackend) Resize(cols, rows uint16) error {
-	return b.cli.ContainerExecResize(context.Background(), b.execID, container.ResizeOptions{
+	ctx, cancel := context.WithTimeout(context.Background(), terminalWriteTimeout)
+	defer cancel()
+	return b.cli.ContainerExecResize(ctx, b.execID, container.ResizeOptions{
 		Height: uint(rows),
 		Width:  uint(cols),
 	})
@@ -334,6 +356,12 @@ func (s *Server) handleCreatePTY(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	// Retirement may have won the race before the backend was registered.
+	if eng != nil && eng.retired.Load() {
+		s.ptyMgr.kill(id)
+		writeJSON(w, 409, map[string]string{"error": "task retired"})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"id": id})

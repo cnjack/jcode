@@ -195,12 +195,13 @@ export class Outbox {
   }
 
   async submitEdit(sid: string, id: string) {
+    const controlEpoch = sessionControls.view(sid)?.epoch
     let queued = false
     const row = await this.update(sid, q => {
       const draft = q.items.find(m => m.id === id && m.state === 'draft')
       if (q.staged || first(q) || !draft) return
       draft.state = 'queued'
-      draft.controlEpoch = sessionControls.view(sid)?.epoch
+      draft.controlEpoch = controlEpoch
       queued = true
     })
     if (row && !queued) this.notice(sid, 'changed')
@@ -208,11 +209,12 @@ export class Outbox {
   }
 
   async enqueue(sid: string, message: LocalMessage, draft = false) {
+    const controlEpoch = sessionControls.view(sid)?.epoch
     const generation = this.generation
     try {
       await this.start()
       if (!sid || generation !== this.generation) return false
-      const item: Outgoing = { ...message, id: messageId(), state: draft ? 'draft' : 'queued', controlEpoch: sessionControls.view(sid)?.epoch }
+      const item: Outgoing = { ...message, id: messageId(), state: draft ? 'draft' : 'queued', controlEpoch }
       let saved = false
       const row = await this.update(sid, q => {
         // A second window may have changed the selection while this editor
@@ -255,6 +257,7 @@ export class Outbox {
   }
 
   async change(sid: string, id: string, action: 'retry' | 'remove' | 'draft', replacement?: LocalMessage) {
+    const controlEpoch = sessionControls.view(sid)?.epoch
     await this.update(sid, q => {
       const item = q.items.find(m => m.id === id)
       if (!item || !editable(item.state)) return
@@ -262,7 +265,7 @@ export class Outbox {
       else {
         if (replacement) Object.assign(item, replacement, { id: messageId() })
         item.state = action === 'draft' ? 'draft' : 'queued'
-        item.controlEpoch = sessionControls.view(sid)?.epoch
+        item.controlEpoch = controlEpoch
         item.fallback = false
       }
     })
@@ -341,6 +344,11 @@ export class Outbox {
       this.notice(sid, steered ? 'steered' : head.fallback ? 'nextTurn' : 'received')
       if (first(row)) this.again.add(sid)
     }
+    const restoreDraft = async () => {
+      const next = await transition('draft')
+      if (next && first(next)) this.again.add(sid)
+      this.notice(sid, 'changed')
+    }
     let posting = false
     try {
       const receipt = await this.transport.receipt(sid, id)
@@ -354,12 +362,9 @@ export class Outbox {
       if (receipt.status !== 'missing') throw new Error('Unrecognized receipt')
       // A second tab can see the same durable queue. It may reconcile a
       // receipt but may never submit a message prepared by a prior owner.
+      const epoch = sessionControls.view(sid)?.epoch
+      if (head.controlEpoch && epoch && head.controlEpoch !== epoch) return await restoreDraft()
       if (!sessionControls.canWrite(sid)) return
-      if (head.controlEpoch && head.controlEpoch !== sessionControls.view(sid)?.epoch) {
-        await transition('draft')
-        this.notice(sid, 'changed')
-        return
-      }
       if (q?.paused || (!steer && !receipt.ready)) {
         if (head.state !== 'waiting') await transition('waiting', head.state === 'steering')
         if (!q?.paused) this.reconcile(sid)
@@ -396,8 +401,7 @@ export class Outbox {
       if (this.snapshot.scope !== scope) return
       content = [head.text, ...files.map(droppedFilePrompt)].filter(Boolean).join('\n\n')
       if (head.controlEpoch && (head.controlEpoch !== sessionControls.view(sid)?.epoch || !sessionControls.canWrite(sid))) {
-        await transition('draft')
-        return
+        return await restoreDraft()
       }
       posting = true
       const response = await this.transport.chat(content, undefined, sid, head.images, {
