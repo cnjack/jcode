@@ -128,6 +128,7 @@ func (h *TUIHandler) RequestApproval(ctx context.Context, req ApprovalRequest) (
 	}
 	respCh := make(chan tui.ToolApprovalResponse, 1)
 	msg := tui.ToolApprovalRequestMsg{
+		ValidateTarget:  req.ValidateTarget,
 		Name:            req.ToolName,
 		Args:            args,
 		Resp:            respCh,
@@ -148,6 +149,9 @@ func (h *TUIHandler) RequestApproval(ctx context.Context, req ApprovalRequest) (
 
 	select {
 	case resp := <-respCh:
+		if resp.Expired {
+			return ApprovalResponse{}, ErrApprovalChanged
+		}
 		return ApprovalResponse{
 			Approved:         resp.Approved,
 			Mode:             ApprovalMode(resp.Mode),

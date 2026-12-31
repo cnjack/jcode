@@ -1532,7 +1532,7 @@ func RunInteractive(prompt, resumeUUID, agentName string, unsafe bool) error {
 	// without signature changes. Project-level hooks are untrusted and load only
 	// under JCODE_HOOKS_TRUST_PROJECT=1 (see hooks.NewSessionDispatcher).
 	hookDisp := hooks.NewSessionDispatcher(config.ConfigDir(), pwd, rec.UUID(), config.Logger().Printf)
-	ctx = hooks.WithDispatcher(ctx, hookDisp)
+	ctx = hooks.WithDispatcher(runner.WithExecutionEnv(ctx, env), hookDisp)
 
 	env.TodoStore.OnUpdate = func(items []tools.TodoItem) {
 		if rec != nil {

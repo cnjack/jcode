@@ -108,12 +108,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:funlen
 					m.resolveApproval(m.approvalResponse(true, ModeManual))
 				case 1:
 					if m.approvalAllowApproveAll {
-						if err := m.promoteToFullAccess(); err != nil {
-							m.showApprovalPromotionFailure()
-							return m, tea.Batch(cmds...)
-						}
-						m.resolveApproval(m.approvalResponse(true, ModeAuto))
-						return m, tea.Batch(cmds...)
+						return m, m.requestPromotion()
 					}
 					fallthrough
 				case 2:
@@ -129,11 +124,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:funlen
 				return m, tea.Batch(cmds...)
 			case "a", "A":
 				if m.approvalAllowApproveAll {
-					if err := m.promoteToFullAccess(); err != nil {
-						m.showApprovalPromotionFailure()
-						return m, tea.Batch(cmds...)
-					}
-					m.resolveApproval(m.approvalResponse(true, ModeAuto))
+					return m, m.requestPromotion()
 				}
 				return m, tea.Batch(cmds...)
 			case "n", "N", "esc":
@@ -1996,6 +1987,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) { //nolint:funlen
 			}
 		}
 
+	case promotionChecked:
+		m.finishPromotion(msg)
+		return m, nil
 	case ToolApprovalRequestMsg:
 		if m.approvalPending {
 			// Already showing a dialog — queue this request instead of overwriting.

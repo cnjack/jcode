@@ -198,6 +198,62 @@ them:
 Run a formatter after every write/edit (see [Quick start](#quick-start)). Swap
 `gofmt` for `prettier --write "$f"`, `ruff format "$f"`, etc.
 
+### Check the finished turn
+
+Add a top-level `checks` array to `~/.jcode/hooks.json`. Keep any existing
+`hooks` object. For example, replace both paths with the **absolute** path to
+your local project.
+
+```json
+{
+  "checks": [
+    {
+      "name": "Unit tests",
+      "directory": "/work/example",
+      "command": "go test ./...",
+      "required": true,
+      "timeout": 180
+    },
+    {
+      "name": "Formatting",
+      "directory": "/work/example",
+      "command": "git diff --check"
+    }
+  ]
+}
+```
+
+Checks run in order after the agent finishes its work and any Stop hook
+continuations. A failing check never starts a new model turn. An advisory
+failure stays visible. A required check needs a successful exit and an
+unchanged workspace. Use commands that leave the source tree alone.
+
+| Setting | Behavior |
+|---|---|
+| `directory` | Exact local working directory. Omitting it applies the command to every matching session. |
+| `command` | Executed by `sh -c` with your local permissions. Review commands and their dependencies first. |
+| `required` | Defaults to false. A missing result, cancellation, skip, failure or timeout blocks a required check. |
+| `timeout` | Seconds per check. Defaults to 60, maximum 3600. |
+| `name` | Short label shown in the report. Keep secrets out of the name and command output. |
+
+Use up to 16 checks. Exit 0 means success and 77 means skipped. SSH, Docker
+and scratch sessions cannot run local completion checks. Project files use
+the same explicit trust setting as hooks. Prefer a user-level rule scoped
+to one project.
+
+In Web and Desktop, expand **Checks** below the conversation. Select
+**Show local logs** for the captured output or **Run checks again** after
+fixing the workspace. A changed configuration needs a fresh turn. The TUI
+and ACP show a short result summary. The latest local report replaces the
+previous one and keeps up to 8 KiB of output per command. Deleting the
+session removes the report.
+
+The version covers tracked and non-ignored files in the working directory,
+the Git index and HEAD. A plain folder uses its files. Missing evidence,
+unsupported entries, or exceeding 50,000 paths, 256 MiB of file content or
+the snapshot time limit leaves the result unverified. Refresh the panel
+after editing files outside jcode.
+
 ### Test gate before finishing
 
 Don't let the agent stop until the build and tests pass:

@@ -1873,8 +1873,13 @@ export const resolveApproval = createAsyncThunk(
       await api.approval(payload.id, payload.approved, payload.approveAll ?? false, taskId)
       if ((getState() as RootState).session.currentSessionId !== foregroundTaskId) return
       dispatch(chatActions.resolveApprovalItem({ id: payload.id, approved: payload.approved }))
-    } catch {
+    } catch (err) {
       if ((getState() as RootState).session.currentSessionId !== foregroundTaskId) return
+      if (isAPIError(err) && err.code === 'approval_expired') {
+        dispatch(chatActions.resolveApprovalItem({ id: payload.id, approved: false }))
+        dispatch(chatActions.addMessage({ role: 'system', level: 'notice', content: i18n.t('checks.approvalExpired') }))
+        return
+      }
       dispatch(chatActions.setApprovalResolving({ id: payload.id, resolving: false }))
     }
   },

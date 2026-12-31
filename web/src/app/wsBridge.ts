@@ -73,11 +73,14 @@ export function createWSHandlers(
     }
     dispatch(chatActions.agentDone(data
       ? {
-          error: suppressRemoteError ? undefined : data.code === 'session_budget' ? i18n.t('spending.continue') : data.error,
+          error: suppressRemoteError || data.code === 'checks_blocked' || data.code === 'control_interrupted' ? undefined : data.code === 'session_budget' ? i18n.t('spending.continue') : data.error,
           detail: suppressRemoteError ? undefined : data.detail,
           stopped: data.stopped,
         }
       : undefined))
+    if (data?.code === 'control_interrupted') {
+      dispatch(chatActions.addMessage({ role: 'system', level: 'notice', content: i18n.t('checks.takeover') }))
+    }
   }
 
   const applyAgentDoneBackgroundEffects = (taskId: string | undefined) => {
@@ -158,7 +161,9 @@ export function createWSHandlers(
       if (connected) outbox.reconnect()
     },
     onAgentStart: () => dispatch(chatActions.setRunning(true)),
-    onAgentText: (d) => dispatch(chatActions.appendAgentText(d.text)),
+    onAgentText: (d) => {
+      if (d.source !== 'checks') dispatch(chatActions.appendAgentText(d.text))
+    },
     onToolCall: (d) => {
       const lifecycle = normalizeWireLifecycle(d.phase)
       dispatch(

@@ -1185,3 +1185,23 @@ export interface ApprovalReviewDefaults {
 export interface ApprovalReviewConfigResponse extends ApprovalReviewConfig {
   defaults?: ApprovalReviewDefaults
 }
+
+export interface CheckReport {
+  id: string
+  directory: string
+  policy: string
+  revision?: string
+  finished?: string
+  blocked: boolean
+  stale?: boolean
+  can_retry?: boolean
+  results: {
+    name: string
+    source: 'user' | 'local' | 'project'
+    required: boolean
+    status: 'passed' | 'failed' | 'changed' | 'unknown' | 'skipped' | 'cancelled' | 'timeout' | 'unavailable' | 'invalid'
+    exit?: number
+    duration_ms: number
+    log?: string
+  }[]
+}

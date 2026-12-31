@@ -132,7 +132,23 @@ func (s *ApprovalState) tryReview(ctx context.Context, toolName, toolArgs string
 // settle the call, it falls back to the interactive user prompt. It is shared by
 // the primary and teammate approval paths so the two cannot drift.
 func (s *ApprovalState) gatedApproval(ctx context.Context, toolName, toolArgs string, isExternal bool, workerName, workerColor string) (bool, error) {
-	if approved, handled, err := s.tryReview(ctx, toolName, toolArgs, isExternal); handled {
+	s.mu.Lock()
+	canReview := s.reviewer != nil || s.sessionMode == mode.Auto
+	s.mu.Unlock()
+	if !canReview {
+		return s.requestUserApprovalWithWorker(ctx, toolName, toolArgs, isExternal, workerName, workerColor)
+	}
+	validate, err := s.bindTarget(ctx, toolName, toolArgs)
+	if err != nil {
+		return false, err
+	}
+	approved, handled, err := s.tryReview(ctx, toolName, toolArgs, isExternal)
+	if approved || !handled {
+		if err := validate(); err != nil {
+			return false, err
+		}
+	}
+	if handled {
 		return approved, err
 	}
 	return s.requestUserApprovalWithWorker(ctx, toolName, toolArgs, isExternal, workerName, workerColor)

@@ -42,13 +42,20 @@ func Load(configDir, workDir string, trustProject bool) (Config, []string) {
 	}
 	merged := Config{Hooks: map[string][]HookGroup{}}
 	var warnings []string
-	for _, p := range paths {
+	for layer, p := range paths {
 		c, err := loadFile(p)
 		if err != nil {
 			if !os.IsNotExist(err) {
 				warnings = append(warnings, fmt.Sprintf("hooks: skipping %s: %v", p, err))
 			}
 			continue
+		}
+		for _, check := range c.Checks {
+			if check.Directory != "" && (!filepath.IsAbs(check.Directory) || filepath.Clean(check.Directory) != filepath.Clean(workDir)) {
+				continue
+			}
+			check.Source = [...]string{"user", "project", "local"}[layer]
+			merged.Checks = append(merged.Checks, check)
 		}
 		for ev, groups := range c.Hooks {
 			merged.Hooks[ev] = append(merged.Hooks[ev], groups...)
@@ -92,6 +99,9 @@ func loadFile(path string) (Config, error) {
 
 // Empty reports whether the config defines no hooks at all.
 func (c Config) Empty() bool {
+	if len(c.Checks) > 0 {
+		return false
+	}
 	for _, groups := range c.Hooks {
 		if len(groups) > 0 {
 			return false

@@ -24,6 +24,7 @@ import { sessionControls } from '../lib/sessionControl'
 import { apiBase } from '../lib/apiBase'
 import { saveFileLink, validateServiceFileLink } from '../lib/saveFileLink'
 import { ConversationLoadingView } from './ConversationLoadingView'
+import { TaskChecks } from './TaskChecks'
 import { TaskWaits } from './AutomationWait'
 import { TaskActivity } from './TaskActivity'
 import { RemoteConnectionNotice } from './RemoteConnectionNotice'
@@ -167,6 +168,9 @@ export function ChatView({ readOnly }: ChatViewProps) {
             {...turnStrings}
           />
         </div>
+        {observing && !readOnly && workspaceKind !== 'scratch' && (
+          <TaskChecks key={'checks-' + taskId} session={taskId} readOnly />
+        )}
       </div>
     )
   }
@@ -253,6 +257,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
       {/* z-[2] keeps the composer’s upward-opening menus above the thread layer. */}
       <div className="chat-content-layer chat-col relative z-[2]">
         <RemoteConnectionNotice />
+        {workspaceKind !== 'scratch' && <TaskChecks key={'checks-' + taskId} session={taskId} />}
         <TaskWaits key={`waits-${taskId}`} session={taskId} />
         {worktrees}{modelPanel}
         <TaskActivity key={taskId} session={taskId} />

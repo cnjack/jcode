@@ -519,6 +519,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("PATCH /api/tasks/{id}", s.guardedTask(s.handleUpdateTask))
 	mux.HandleFunc("GET /api/usage/stats", s.handleUsageStats)
 	mux.HandleFunc("GET /api/tasks/{id}/stats", s.handleTaskStats)
+	mux.HandleFunc("GET /api/tasks/{id}/checks", s.handleTaskChecks)
+	mux.HandleFunc("POST /api/tasks/{id}/checks", s.handleTaskChecks)
 	mux.HandleFunc("GET /api/tasks/{id}/budget", s.handleSessionBudget)
 	mux.HandleFunc("PATCH /api/tasks/{id}/budget", s.guardedTask(s.handleSessionBudget))
 	mux.HandleFunc("GET /api/models", s.handleListModels)

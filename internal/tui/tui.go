@@ -161,6 +161,8 @@ type Model struct {
 	approvalWorkerName      string // Non-empty for teammate approval
 	approvalWorkerColor     string // Teammate color
 	approvalAllowApproveAll bool
+	approvalValidate        func() error
+	approvalVerifying       bool
 	approvalOptions         []ToolApprovalOption
 	approvalMode            ApprovalMode
 	approvalSelected        int                      // 0=Approve, 1=ApproveAll, 2=Reject

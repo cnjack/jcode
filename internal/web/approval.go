@@ -148,6 +148,10 @@ func (s *Server) handleApproval(w http.ResponseWriter, r *http.Request) {
 		approved = response.Approved
 		approveAll = response.Approved && response.Mode == handler.ModeAuto
 	} else if err := reng.handler.ResolveApproval(req.ID, req.Approved, req.ApproveAll); err != nil {
+		if errors.Is(err, handler.ErrApprovalChanged) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error(), "code": "approval_expired"})
+			return
+		}
 		if errors.Is(err, handler.ErrApprovalModePromotion) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to persist mode change"})
 			return

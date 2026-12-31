@@ -94,6 +94,12 @@ export const api = {
     request<SessionControl>('/api/tasks/' + encodeURIComponent(id) + '/control', {
       method: 'POST', headers, cache: 'no-store', body: JSON.stringify({ action, request_id }),
     }),
+  taskChecks: (session: string, logs: string, signal: AbortSignal) =>
+    request<import('./types').CheckReport | null>('/api/tasks/' + encodeURIComponent(session) + '/checks' + (logs ? '?logs=' + encodeURIComponent(logs) : ''), { cache: 'no-store', signal }),
+  retryTaskChecks: (session: string, report_id: string) =>
+    request<import('./types').CheckReport>('/api/tasks/' + encodeURIComponent(session) + '/checks', {
+      method: 'POST', body: JSON.stringify({ report_id }),
+    }),
   activities: (session: string) =>
     request<Activity[]>(`/api/tasks/${encodeURIComponent(session)}/activity`, { cache: 'no-store' }),
   activity: (session: string, id: string) =>

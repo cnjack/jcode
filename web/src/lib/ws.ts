@@ -18,7 +18,7 @@ import { getAuthToken } from './authToken'
 export interface WSHandlers {
   onReplayGap?: (id: string) => void
   onAgentStart?: () => void
-  onAgentText?: (data: { text: string }) => void
+  onAgentText?: (data: { text: string; source?: string }) => void
   onToolCall?: (data: {
     name: string
     args: string

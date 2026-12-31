@@ -693,8 +693,13 @@ func (s *ApprovalState) requestUserApprovalWithWorker(ctx context.Context, toolN
 	// wait/denied bookkeeping below by it.
 	toolCallID := agent.ToolCallIDFromContext(ctx)
 
+	validate, err := s.bindTarget(ctx, toolName, toolArgs)
+	if err != nil {
+		return false, err
+	}
 	start := time.Now()
 	request := handler.ApprovalRequest{
+		ValidateTarget:  validate,
 		ToolName:        toolName,
 		ToolArgs:        toolArgs,
 		ToolCallID:      toolCallID,
@@ -729,6 +734,11 @@ func (s *ApprovalState) requestUserApprovalWithWorker(ctx context.Context, toolN
 	}
 	if err != nil {
 		return false, err
+	}
+	if resp.Approved {
+		if err := validate(); err != nil {
+			return false, err
+		}
 	}
 	if billableGate != nil {
 		currentIntent, ok := toolpolicy.BillableIntentFromContext(ctx)

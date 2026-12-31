@@ -1,6 +1,8 @@
 package session
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/cnjack/jcode/internal/artifact"
 	"github.com/cnjack/jcode/internal/config"
+	"github.com/cnjack/jcode/internal/filelock"
 	"github.com/cnjack/jcode/internal/model/responsemeta"
 	"github.com/cnjack/jcode/internal/usage"
 )
@@ -1821,6 +1824,16 @@ func updateIndexTitle(project, uuid, title string) error {
 	return os.Rename(tmpPath, indexPath)
 }
 
+// CheckReportPath keeps local command output outside transcript exports and
+// binds its deletion to the same task as the corresponding session journal.
+func CheckReportPath(sid string) (string, error) {
+	if err := ValidateSessionID(sid); err != nil {
+		return "", err
+	}
+	hash := sha256.Sum256([]byte(sid))
+	return filepath.Join(config.ConfigDir(), "checks", hex.EncodeToString(hash[:])+".json"), nil
+}
+
 // DeleteSessionByUUID removes a session (index entry + JSONL file) located by
 // uuid across ALL projects. The web task tree can delete a task that does not
 // belong to the active project, so we must not assume a single project key.
@@ -1864,6 +1877,20 @@ func DeleteSessionByUUID(uuid string) (bool, error) {
 	if !found {
 		return false, nil
 	}
+	reportPath, err := CheckReportPath(uuid)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(reportPath + ".lock"); !os.IsNotExist(err) {
+		lock, ok, err := filelock.Try(reportPath + ".lock")
+		if err != nil {
+			return false, fmt.Errorf("lock check report: %w", err)
+		}
+		if !ok {
+			return false, errors.New("checks still running")
+		}
+		defer func() { _ = lock.Release() }()
+	}
 	newData, err := json.MarshalIndent(&idx, "", "  ")
 	if err != nil {
 		return true, err
@@ -1881,6 +1908,9 @@ func DeleteSessionByUUID(uuid string) (bool, error) {
 	}
 	if rmErr := os.Remove(filepath.Join(dir, uuid+".json")); rmErr != nil && !os.IsNotExist(rmErr) {
 		return true, fmt.Errorf("delete session file: %w", rmErr)
+	}
+	if err := os.Remove(reportPath); err != nil && !os.IsNotExist(err) {
+		return true, fmt.Errorf("delete check report: %w", err)
 	}
 	return true, nil
 }

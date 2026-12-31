@@ -134,7 +134,7 @@ func generateCheckpoint(ctx context.Context, cm einomodel.BaseChatModel, history
 		}
 	}
 	summary := strings.TrimSpace(out.Messages[0].Content)
-	c.After = historyTokens(history[split:]) + historyTokens([]adk.Message{session.SummaryMessage(summary)})
+	c.After = historyTokens(history[split:]) + historyTokens([]adk.Message{session.SummaryFrom(history[:split], summary)})
 	users := session.CheckpointUsers(history)
 	for _, i := range c.Preserved {
 		c.After += historyTokens(history[users[i] : users[i]+1])

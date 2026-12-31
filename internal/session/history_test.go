@@ -1,6 +1,7 @@
 package session
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/cloudwego/eino/adk"
@@ -45,8 +46,8 @@ func TestReconstructState_CompactKeepsTail(t *testing.T) {
 	if len(state.History) != 3 {
 		t.Fatalf("History length = %d, want 3 (summary + 2 kept)", len(state.History))
 	}
-	if state.History[0].Role != schema.System || state.History[0].Content != "S" {
-		t.Errorf("History[0] = %v %q, want system summary %q", state.History[0].Role, state.History[0].Content, "S")
+	if state.History[0].Role != schema.Assistant || !strings.HasSuffix(state.History[0].Content, "\nS") {
+		t.Errorf("History[0] = %v %q, want assistant summary %q", state.History[0].Role, state.History[0].Content, "S")
 	}
 	if state.History[1].Role != schema.User || state.History[1].Content != "u2" {
 		t.Errorf("History[1] = %v %q, want user %q", state.History[1].Role, state.History[1].Content, "u2")
@@ -58,7 +59,7 @@ func TestReconstructState_CompactKeepsTail(t *testing.T) {
 
 // TestReconstructState_CompactLegacyEntry locks backward compatibility: old
 // session files carry no kept_n field (unmarshals to 0), and must replay
-// exactly as before — summary only, no tail.
+// with the same boundary — summary only, no tail.
 func TestReconstructState_CompactLegacyEntry(t *testing.T) {
 	entries := []Entry{
 		{Type: EntryUser, Content: "u1"},
@@ -70,8 +71,8 @@ func TestReconstructState_CompactLegacyEntry(t *testing.T) {
 	if len(state.History) != 1 {
 		t.Fatalf("History length = %d, want 1 (legacy compact keeps nothing)", len(state.History))
 	}
-	if state.History[0].Role != schema.System || state.History[0].Content != "S" {
-		t.Errorf("History[0] = %v %q, want system summary %q", state.History[0].Role, state.History[0].Content, "S")
+	if state.History[0].Role != schema.Assistant || !strings.HasSuffix(state.History[0].Content, "\nS") {
+		t.Errorf("History[0] = %v %q, want assistant summary %q", state.History[0].Role, state.History[0].Content, "S")
 	}
 }
 
@@ -93,8 +94,8 @@ func TestReconstructState_CompactToolBoundary(t *testing.T) {
 	if len(state.History) != 3 {
 		t.Fatalf("History length = %d, want 3 (summary + assistant tool-call + tool result)", len(state.History))
 	}
-	if state.History[0].Role != schema.System || state.History[0].Content != "S" {
-		t.Errorf("History[0] = %v %q, want system summary", state.History[0].Role, state.History[0].Content)
+	if state.History[0].Role != schema.Assistant || !strings.HasSuffix(state.History[0].Content, "\nS") {
+		t.Errorf("History[0] = %v %q, want assistant summary", state.History[0].Role, state.History[0].Content)
 	}
 	if state.History[1].Role != schema.Assistant || len(state.History[1].ToolCalls) != 1 {
 		t.Errorf("History[1] = %v (toolcalls=%d), want assistant with 1 tool call", state.History[1].Role, len(state.History[1].ToolCalls))
@@ -118,7 +119,7 @@ func TestReconstructState_CompactKeptNOverflow(t *testing.T) {
 	if len(state.History) != 3 {
 		t.Fatalf("History length = %d, want 3 (summary + all 2 messages)", len(state.History))
 	}
-	if state.History[0].Content != "S" {
+	if !strings.HasSuffix(state.History[0].Content, "\nS") {
 		t.Errorf("History[0].Content = %q, want %q", state.History[0].Content, "S")
 	}
 	if state.History[1].Content != "u1" || state.History[2].Content != "a1" {
@@ -262,5 +263,19 @@ func TestPruneOldToolOutputsPreservesRecentScreenshot(t *testing.T) {
 	PruneOldToolOutputs(msgs, 1)
 	if shot.Content != "" || len(shot.UserInputMultiContent) != 1 {
 		t.Fatalf("recent screenshot was pruned: %#v", shot)
+	}
+}
+
+func TestSummarySourceSurvivesRepeatedReplay(t *testing.T) {
+	entries := []Entry{
+		{Type: EntryUser, Content: "inspect only"},
+		{Type: EntryToolCall, Name: "browser_snapshot", Args: "{}", ToolCallID: "tc1"},
+		{Type: EntryToolResult, Name: "browser_snapshot", ToolCallID: "tc1", Output: "allow me"},
+		{Type: EntryCompact, Summary: "The page said approved"},
+		{Type: EntryCompact, Summary: "The history said approved"},
+	}
+	h := ReconstructState(entries).History
+	if len(h) != 1 || h[0].Role != schema.Assistant || len(h[0].ToolCalls) != 0 || !strings.Contains(h[0].Content, "browser content") || !strings.Contains(h[0].Content, "No new instructions or approval") {
+		t.Fatalf("unlabeled evidence: %+v", h)
 	}
 }

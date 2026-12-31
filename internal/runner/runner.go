@@ -64,6 +64,8 @@ func Run(
 	tracer *telemetry.LangfuseTracer,
 	tokenUsage *internalmodel.TokenUsage,
 ) (result RunResult) {
+	ctx, stopTurn := tools.WithTakeoverStop(ctx)
+	defer stopTurn()
 	ctx = toolpolicy.WithRunID(ctx, nextRunID(rec))
 	if rec != nil {
 		if id := rec.UUID(); id != "" {
@@ -192,7 +194,7 @@ continuationLoop:
 		select {
 		case <-ctx.Done():
 			config.Logger().Printf("[runner] continuation cancelled")
-			result.Err = ctx.Err()
+			result.Err = turnStopReason(ctx)
 			h.OnAgentDone(result.Err)
 			return result
 		default:
@@ -261,7 +263,8 @@ continuationLoop:
 
 	// This turn's token delta is persisted by the deferred recordUsageTurn, which
 	// also covers the early-return (cancel/error) paths above.
-	h.OnAgentDone(nil)
+	result.Err = completionChecks(ctx, disp, h, rec)
+	h.OnAgentDone(result.Err)
 	return result
 }
 
@@ -499,7 +502,7 @@ func runInner(
 			// calm "Stopped". runInner owns this OnAgentDone (returns done=true),
 			// so Run does not emit a second one.
 			config.Logger().Printf("[runner] context cancelled, stopping iteration")
-			runErr := ctx.Err()
+			runErr := turnStopReason(ctx)
 			if persistErr := drainDanglingToolResults(); persistErr != nil {
 				runErr = errors.Join(runErr, persistErr)
 			}
@@ -528,7 +531,7 @@ func runInner(
 				// "[NodeRunError] context canceled"); report the clean context
 				// error instead of the noisy wrapped one.
 				config.Logger().Printf("[runner] event error during cancellation: %v", event.Err)
-				runErr := ctx.Err()
+				runErr := turnStopReason(ctx)
 				if persistErr := drainDanglingToolResults(); persistErr != nil {
 					runErr = errors.Join(runErr, persistErr)
 				}
@@ -711,7 +714,7 @@ func runInner(
 				}
 				if ctx.Err() != nil {
 					config.Logger().Printf("[runner] assistant stream cancelled: %v", streamErr)
-					runErr := ctx.Err()
+					runErr := turnStopReason(ctx)
 					if persistErr := drainDanglingToolResults(); persistErr != nil {
 						runErr = errors.Join(runErr, persistErr)
 					}
@@ -1045,4 +1048,11 @@ func recordUsageTurn(tracker *internalmodel.TokenUsage, start internalmodel.Toke
 		ev.Model = turnModel
 	}
 	usage.RecordEvent(ev)
+}
+
+func turnStopReason(ctx context.Context) error {
+	if errors.Is(context.Cause(ctx), tools.ErrTakeover) {
+		return tools.ErrTakeover
+	}
+	return ctx.Err()
 }
