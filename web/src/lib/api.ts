@@ -24,6 +24,20 @@ export function isAPIError(error: unknown): error is APIError {
   return error instanceof Error && ('status' in error || 'body' in error)
 }
 
+async function responseError(resp: Response, token?: string): Promise<APIError> {
+  const body = await resp.json().catch(() => null)
+  // A cloud sign-in challenge on a share is independent of the local server
+  // session. The message fallback keeps this true with older sidecars.
+  if (resp.status === 401 && token !== undefined && body?.code !== 'cloud_login_required' && body?.error !== 'cloud login is required') {
+    notifyAuthExpired(token)
+  }
+  const err = new Error(body?.error || resp.statusText || `HTTP ${resp.status}`) as APIError
+  err.status = resp.status
+  err.code = typeof body?.code === 'string' ? body.code : undefined
+  err.body = body
+  return err
+}
+
 async function request<T>(path: string, options?: RequestOptions): Promise<T> {
   const token = getAuthToken()
   // Normalize to a Headers instance so every HeadersInit form (plain object,
@@ -34,19 +48,7 @@ async function request<T>(path: string, options?: RequestOptions): Promise<T> {
     headers.set('Authorization', `Bearer ${token}`)
   }
   const resp = await fetch(`${apiBase}${path}`, { ...options, headers })
-  if (resp.status === 401 && !options?.skipAuth) {
-    notifyAuthExpired()
-  }
-  if (!resp.ok) {
-    const body = await resp.json().catch(() => ({ error: resp.statusText }))
-    // Attach the status so callers can distinguish 401 (bad token) from
-    // transport/5xx failures and react differently.
-    const err = new Error(body.error || `HTTP ${resp.status}`) as APIError
-    err.status = resp.status
-    err.code = typeof body.code === 'string' ? body.code : undefined
-    err.body = body
-    throw err
-  }
+  if (!resp.ok) throw await responseError(resp, options?.skipAuth ? undefined : token)
   return resp.json()
 }
 
@@ -55,11 +57,7 @@ async function requestBlob(path: string): Promise<Blob> {
   const token = getAuthToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
   const resp = await fetch(`${apiBase}${path}`, { headers, cache: 'no-store' })
-  if (resp.status === 401) notifyAuthExpired()
-  if (!resp.ok) {
-    const body = await resp.json().catch(() => ({ error: resp.statusText }))
-    throw new Error(body.error || `HTTP ${resp.status}`)
-  }
+  if (!resp.ok) throw await responseError(resp, token)
   return resp.blob()
 }
 
@@ -68,15 +66,7 @@ async function requestForm<T>(path: string, form: FormData): Promise<T> {
   const token = getAuthToken()
   if (token) headers.set('Authorization', `Bearer ${token}`)
   const resp = await fetch(`${apiBase}${path}`, { method: 'POST', headers, body: form })
-  if (resp.status === 401) notifyAuthExpired()
-  if (!resp.ok) {
-    const body = await resp.json().catch(() => ({ error: resp.statusText }))
-    const err = new Error(body.error || `HTTP ${resp.status}`) as APIError
-    err.status = resp.status
-    err.code = typeof body.code === 'string' ? body.code : undefined
-    err.body = body
-    throw err
-  }
+  if (!resp.ok) throw await responseError(resp, token)
   return resp.json()
 }
 
@@ -86,11 +76,7 @@ async function requestVoid(path: string, method: string, body?: string): Promise
   if (token) headers.set('Authorization', `Bearer ${token}`)
   if (body !== undefined) headers.set('Content-Type', 'application/json')
   const resp = await fetch(`${apiBase}${path}`, { method, headers, body })
-  if (resp.status === 401) notifyAuthExpired()
-  if (!resp.ok) {
-    const body = await resp.json().catch(() => ({ error: resp.statusText }))
-    throw new Error(body.error || `HTTP ${resp.status}`)
-  }
+  if (!resp.ok) throw await responseError(resp, token)
 }
 
 export const api = {
@@ -101,7 +87,7 @@ export const api = {
     }),
   health: () =>
     request<{ status: string; version: string; pwd: string; project?: string; workspace_key?: string; workspace_kind?: WorkspaceKind; provider: string; model: string; agent?: string; mode: string; session_id: string; fresh_session?: boolean; recent_project?: string; recent_session_id?: string; recent_workspace_kind?: WorkspaceKind; running: boolean; image_support?: boolean; needs_setup?: boolean; auth_required?: boolean }>(
-      '/api/health',
+      '/api/health', { cache: 'no-store', skipAuth: true },
     ),
   // version reports the running jcode build; check=true also asks the server
   // to look up the latest GitHub release (never done implicitly).
@@ -235,7 +221,7 @@ export const api = {
       `${apiBase}/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/download`,
       { method: 'HEAD', headers, cache: 'no-store' },
     )
-    if (response.status === 401) notifyAuthExpired()
+    if (response.status === 401) notifyAuthExpired(token)
     return response.ok
   },
   workspaceFileDownload: (taskId: string, path: string) =>
@@ -248,7 +234,7 @@ export const api = {
       `${apiBase}/api/tasks/${encodeURIComponent(taskId)}/files/download?path=${encodeURIComponent(path)}`,
       { method: 'HEAD', headers, cache: 'no-store' },
     )
-    if (response.status === 401) notifyAuthExpired()
+    if (response.status === 401) notifyAuthExpired(token)
     return response.ok
   },
   markArtifactViewed: (taskId: string, artifactId: string, revision: number) =>

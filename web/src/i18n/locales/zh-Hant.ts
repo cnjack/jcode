@@ -208,7 +208,9 @@ export default {
 
   auth: {
     title: '需要存取權杖',
-    body: '此服務可透過網路存取，因此需要權杖。請貼上伺服器啟動時顯示的權杖。',
+    body: '請輸入此 jcode 伺服器的存取權杖。',
+    expired: '登入已過期，請輸入目前的權杖繼續。',
+    signOut: '登出',
     placeholder: '貼上存取權杖',
     show: '顯示',
     hide: '隱藏',
@@ -981,6 +983,7 @@ export default {
     allSet: '一切就緒！',
     startCoding: '開始編碼',
     searchProviders: '搜尋服務商…',
+    catalogError: '無法載入服務商清單，請檢查連線後重試。',
     noProviders: '未找到服務商',
     selectProviderDesc: '選擇你想使用的 AI 服務商。',
     loadingProviders: '載入服務商中…',

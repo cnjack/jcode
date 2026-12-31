@@ -12,6 +12,7 @@
  * a select() that projects to RuntimeState (see app/runtime.ts).
  */
 
+import type { StartupPhase } from './access'
 import { outbox } from './outbox'
 import { configureStore, createSlice, createAsyncThunk } from '@reduxjs/toolkit'
 import type {
@@ -1631,8 +1632,8 @@ interface UiState {
   activeView: View
   settingsTab: SettingsTab
   paletteOpen: boolean
-  needsAuth: boolean
-  needsSetup: boolean
+  startup: StartupPhase
+  authRequired: boolean
   connectionError: string
   theme: string
   channelAvailable: boolean
@@ -1645,8 +1646,8 @@ const initialUi: UiState = {
   activeView: 'chat',
   settingsTab: 'general',
   paletteOpen: false,
-  needsAuth: false,
-  needsSetup: false,
+  startup: 'checking',
+  authRequired: false,
   connectionError: '',
   theme: 'system',
   channelAvailable: false,
@@ -1668,11 +1669,13 @@ const uiSlice = createSlice({
     setPaletteOpen(s, a: { payload: boolean }) {
       s.paletteOpen = a.payload
     },
-    setNeedsAuth(s, a: { payload: boolean }) {
-      s.needsAuth = a.payload
+    setStartup(s, a: { payload: StartupPhase }) {
+      s.startup = a.payload
+      if (a.payload === 'checking') s.connectionError = ''
+      if (a.payload !== 'ready') s.paletteOpen = false
     },
-    setNeedsSetup(s, a: { payload: boolean }) {
-      s.needsSetup = a.payload
+    setAuthRequired(s, a: { payload: boolean }) {
+      s.authRequired = a.payload
     },
     setConnectionError(s, a: { payload: string }) {
       s.connectionError = a.payload

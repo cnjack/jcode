@@ -450,7 +450,7 @@ func TestArtifactShareRequiresLoginWithoutCallingCloud(t *testing.T) {
 	req.SetPathValue("id", record.SessionID)
 	req.SetPathValue("artifactID", record.ID)
 	srv.handleCreateArtifactShare(w, req)
-	if w.Code != http.StatusUnauthorized || publisher.publishCalls != 0 {
+	if w.Code != http.StatusUnauthorized || publisher.publishCalls != 0 || !strings.Contains(w.Body.String(), "cloud_login_required") {
 		t.Fatalf("status=%d calls=%d body=%s", w.Code, publisher.publishCalls, w.Body.String())
 	}
 }

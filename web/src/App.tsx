@@ -8,7 +8,7 @@
  *   4. Render the active view (chat / automations / cloud-mobile) wrapped in the
  *      jcode-ui RuntimeProvider so Thread/Composer read from the RTK store.
  *
- * The WS bridge is a module-level singleton created here via useEffect (once).
+ * The WS bridge lives for one authenticated workspace session.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -27,6 +27,8 @@ import {
   ApiBaseProvider,
   createDefaultToolRegistry,
 } from 'jcode-ui'
+import { resolveAccess } from './app/access'
+import { WEB_TOKEN_KEY } from './lib/authToken'
 import { WSClient } from './lib/ws'
 import { api, isAPIError } from './lib/api'
 import { apiBase } from './lib/apiBase'
@@ -85,12 +87,20 @@ let pageHasBooted = initializePageBootState()
 export default function App() {
   const dispatch = useAppDispatch()
   const activeView = useAppSelector((s) => s.ui.activeView)
-  const needsAuth = useAppSelector((s) => s.ui.needsAuth)
-  const needsSetup = useAppSelector((s) => s.ui.needsSetup)
+  const startup = useAppSelector((s) => s.ui.startup)
+  const authRequired = useAppSelector((s) => s.ui.authRequired)
+  const bootPending = startup !== 'ready'
   const connectionError = useAppSelector((s) => s.ui.connectionError)
+  // One-shot handoff from the form. Keep credentials out of Redux actions.
+  const justVerified = useRef<string | undefined>(undefined)
   const wsRef = useRef<WSClient | null>(null)
+  const disconnectWS = useCallback(() => {
+    if (!wsRef.current) return
+    wsRef.current.disconnect()
+    wsRef.current = null
+    dispatch(sessionActions.setWsConnected(false))
+  }, [dispatch])
   const freshTaskRef = useRef<Promise<void> | null>(null)
-  const [bootPending, setBootPending] = useState(true)
   const [freshTaskPending, setFreshTaskPending] = useState(false)
   const openFreshTask = useCallback((target?: FreshTaskTarget) => {
     if (freshTaskRef.current) return freshTaskRef.current
@@ -107,13 +117,29 @@ export default function App() {
     return pending
   }, [dispatch])
 
-  // Boot: health check + seed state. Runs once.
+  // First open, successful login and completed setup share one boot path.
+  // A 401 inside an allSettled workspace load supersedes this attempt
+  // synchronously, even before the next React effect cleanup.
   useEffect(() => {
+    if (startup !== 'checking') return
     let cancelled = false
+    const current = () => !cancelled && store_getState().ui.startup === 'checking'
     async function boot() {
       try {
         const h = await api.health()
-        if (cancelled) return
+        if (!current()) return
+        dispatch(uiActions.setAuthRequired(!!h.auth_required))
+        const login = justVerified.current
+        justVerified.current = undefined
+        const access = await resolveAccess(h, current, login)
+        if (!current() || !access) return
+        if (access !== 'workspace') {
+          dispatch(uiActions.setStartup(access))
+          return
+        }
+        const previous = store_getState()
+        const resumeId = pageHasBooted ? previous.session.currentSessionId : ''
+        const returnView = previous.ui.activeView
         dispatch(modelActions.setProvider(h.provider))
         dispatch(modelActions.setModel(h.model))
         dispatch(modelActions.setAgent(h.agent || ''))
@@ -122,89 +148,88 @@ export default function App() {
         dispatch(modelActions.setImageSupport(!!h.image_support))
         dispatch(sessionActions.setProjectPath(h.project || h.workspace_key || h.pwd))
         dispatch(sessionActions.setWorkspaceKind(h.workspace_kind))
-        const activeSessionId = h.session_id || ''
         const activeProject = h.project || h.workspace_key || h.pwd
-        // Route task-scoped WS frames immediately while the sidebar indexes
-        // load. Cold-start provisioning clears/replaces this id atomically.
+        // Another tab may have focused a different task during sign-in.
+        const activeSessionId = resumeId || h.session_id || ''
         dispatch(sessionActions.setCurrentSession(activeSessionId))
         dispatch(chatActions.clearChat())
-        if (h.auth_required) dispatch(uiActions.setNeedsAuth(true))
-        if (h.needs_setup) dispatch(uiActions.setNeedsSetup(true))
-        // A cold Web/Desktop open always starts at New Task. A same-tab reload
-        // may restore the current durable session (critical for a pending
-        // approval); fresh_session is authoritative and indexes add metadata.
-        if (!h.auth_required && !h.needs_setup) {
-          await dispatch(loadWorkspaceState())
-          if (cancelled) return
-          const state = store_getState()
-          const indexedTask = activeSessionId
-            ? state.session.tasks.find((task) => task.uuid === activeSessionId)
-            : undefined
-          const indexedSession = activeSessionId
-            ? state.session.sessions.find((session) => session.uuid === activeSessionId)
-            : undefined
-          let landing = startupLanding(
-            !pageHasBooted,
-            activeSessionId,
-            !!(indexedTask || indexedSession),
-            !!h.running,
-            h.fresh_session,
-          )
-          const freshTarget = coldDesktopFreshTarget(
-            !pageHasBooted,
-            isTauri,
-            h.recent_project,
-            h.recent_workspace_kind,
-          )
-          if (
-            landing === 'reuse_bootstrap' &&
-            freshTarget &&
-            (freshTarget.workspaceKind === 'scratch' || freshTarget.projectPath !== activeProject)
-          ) {
-            landing = 'provision'
-          }
-          if (landing === 'restore') {
-            await dispatch(openConversation({
-              uuid: activeSessionId,
-              project: indexedTask?.project || activeProject,
-              title: indexedTask?.title || indexedSession?.title,
-              workspaceKind: indexedTask?.workspace_kind,
-            }))
-          } else if (landing === 'reuse_bootstrap') {
-            // A fresh bootstrap engine is already the correct New Task. Reuse
-            // its UUID so the first task-scoped WS frames are not filtered, and
-            // avoid allocating a second empty engine/last-session pointer.
-            dispatch(sessionActions.setCurrentSession(activeSessionId))
-            dispatch(chatActions.clearChat())
-          } else {
-            await openFreshTask({
-              ...(freshTarget || {}),
-              expectedSessionId: activeSessionId,
-            })
-          }
-          pageHasBooted = true
-          markPageBootComplete()
+        // The server does not replay socket frames. Subscribe after access is
+        // verified, before loading pending approvals and history.
+        const client = new WSClient({ activeTaskId: () => undefined })
+        wsRef.current = client
+        bridgeWS(client, store_getState, dispatch)
+        await dispatch(loadWorkspaceState())
+        if (!current()) return
+        const state = store_getState()
+        const indexedTask = activeSessionId
+          ? state.session.tasks.find((task) => task.uuid === activeSessionId)
+          : undefined
+        const indexedSession = activeSessionId
+          ? state.session.sessions.find((session) => session.uuid === activeSessionId)
+          : undefined
+        let landing = startupLanding(
+          !pageHasBooted,
+          activeSessionId,
+          !!(indexedTask || indexedSession),
+          !!h.running,
+          resumeId && resumeId !== h.session_id ? undefined : h.fresh_session,
+        )
+        const freshTarget = coldDesktopFreshTarget(
+          !pageHasBooted,
+          isTauri,
+          h.recent_project,
+          h.recent_workspace_kind,
+        )
+        if (
+          landing === 'reuse_bootstrap' &&
+          freshTarget &&
+          (freshTarget.workspaceKind === 'scratch' || freshTarget.projectPath !== activeProject)
+        ) {
+          landing = 'provision'
         }
+        if (landing === 'restore') {
+          await dispatch(openConversation({
+            uuid: activeSessionId,
+            project: indexedTask?.project || activeProject,
+            title: indexedTask?.title || indexedSession?.title,
+            workspaceKind: indexedTask?.workspace_kind,
+          }))
+        } else if (landing === 'reuse_bootstrap') {
+          // A fresh bootstrap engine is already the correct New Task. Reuse
+          // its UUID so the first task-scoped WS frames are not filtered, and
+          // avoid allocating a second empty engine/last-session pointer.
+          dispatch(sessionActions.setCurrentSession(activeSessionId))
+          dispatch(chatActions.clearChat())
+        } else {
+          await openFreshTask({
+            ...(freshTarget || {}),
+            expectedSessionId: activeSessionId,
+          })
+        }
+        if (!current()) return
+        if (returnView !== 'chat') dispatch(uiActions.setView(returnView))
+        pageHasBooted = true
+        markPageBootComplete()
+        dispatch(uiActions.setStartup('ready'))
       } catch (err) {
-        if (!cancelled) {
+        if (current()) {
+          disconnectWS()
           dispatch(uiActions.setConnectionError(err instanceof Error ? err.message : String(err)))
         }
-      } finally {
-        if (!cancelled) setBootPending(false)
       }
     }
     void boot()
     return () => {
       cancelled = true
     }
-  }, [dispatch, openFreshTask])
+  }, [dispatch, disconnectWS, openFreshTask, startup])
 
   // Desktop close-to-tray keeps the WebView alive, so reopening does not rerun
   // boot. The native shell emits this event only on a hidden→visible transition.
   // Keep a running task in view (approval/stop controls must not disappear);
   // otherwise reopening intentionally lands on a fresh New Task.
   useEffect(() => {
-    if (!isTauri) return
+    if (!isTauri || bootPending) return
     let disposed = false
     let unlisten: (() => void) | undefined
     void (async () => {
@@ -216,13 +241,13 @@ export default function App() {
             try {
               const status = await api.status(queriedSessionId || undefined)
               const current = store_getState()
-              if (current.session.currentSessionId !== queriedSessionId) return
+              if (disposed || current.ui.startup !== 'ready' || current.session.currentSessionId !== queriedSessionId) return
               const running = current.chat.isRunning || !!status.running
               if (!shouldStartFreshOnWindowReopen(running)) return
               await openFreshTask({ expectedSessionId: queriedSessionId, requireIdle: true })
             } catch (err) {
               const current = store_getState()
-              if (current.session.currentSessionId !== queriedSessionId) return
+              if (disposed || current.ui.startup !== 'ready' || current.session.currentSessionId !== queriedSessionId) return
               if (isAPIError(err) && err.status === 404) {
                 try {
                   await openFreshTask({ expectedSessionId: queriedSessionId, requireIdle: true })
@@ -245,10 +270,21 @@ export default function App() {
       disposed = true
       unlisten?.()
     }
-  }, [dispatch, openFreshTask])
+  }, [dispatch, openFreshTask, bootPending])
 
   useEffect(() => {
-    if (bootPending || needsAuth || needsSetup) return
+    if (!authRequired) return
+    const changed = (event: StorageEvent) => {
+      if (event.key !== WEB_TOKEN_KEY && event.key !== null) return
+      outbox.stop()
+      dispatch(uiActions.setStartup('auth'))
+    }
+    window.addEventListener('storage', changed)
+    return () => window.removeEventListener('storage', changed)
+  }, [authRequired, dispatch])
+
+  useEffect(() => {
+    if (bootPending) return
     outbox.onAccepted = (sid, item, content, live, key) => {
       // HTTP, WebSocket and journal replay share one opaque row identity.
       const state = store_getState()
@@ -271,40 +307,21 @@ export default function App() {
         // The editor retains input if persistence is unavailable.
       })
     }
-    const changed = (e: StorageEvent) => {
-      if (e.key === 'jcode_web_token' || e.key === null) {
-        outbox.stop()
-        dispatch(uiActions.setNeedsAuth(true))
-      }
-    }
     connect()
     window.addEventListener('online', connect)
-    window.addEventListener('storage', changed)
     return () => {
       window.removeEventListener('online', connect)
-      window.removeEventListener('storage', changed)
       outbox.onAccepted = undefined
       outbox.stop()
     }
-  }, [bootPending, dispatch, needsAuth, needsSetup])
+  }, [bootPending, dispatch])
 
-  // WS bridge: connect once. The handlers read fresh state via getState, so a
-  // single client + handler set stays correct across session/view changes.
+  // Keep the subscribed socket through checking → ready. Any return to a
+  // gate (including a late 401 while loading the workspace) drops it.
   useEffect(() => {
-    const client = new WSClient({
-      activeTaskId: () => undefined, // replaced by bridgeWS with the store getter
-    })
-    wsRef.current = bridgeWS(
-      client,
-      () => store_getState(),
-      dispatch as never,
-    )
-    return () => {
-      client.disconnect()
-      wsRef.current = null
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dispatch])
+    if (startup !== 'ready' && startup !== 'checking') disconnectWS()
+  }, [startup, disconnectWS])
+  useEffect(() => disconnectWS, [disconnectWS])
 
   // Global keyboard shortcuts: ⌘K (command palette), ⌘N / ⇧⌘O (new chat), Esc
   // (close overlays). ⌘N is reserved by browsers (new window) so it only fires
@@ -338,18 +355,25 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [dispatch, activeView, bootPending])
 
-  // Gate screens take precedence.
+  if (startup === 'auth' || startup === 'expired') {
+    return (
+      <AuthGate
+        expired={startup === 'expired'}
+        onVerified={(token) => {
+          justVerified.current = token
+          dispatch(uiActions.setStartup('checking'))
+        }}
+      />
+    )
+  }
+  if (startup === 'setup') {
+    return <SetupView />
+  }
   if (connectionError) {
     return <ErrorScreen message={connectionError} />
   }
   if (shouldShowBootScreen(bootPending, freshTaskPending)) {
     return <BootScreen />
-  }
-  if (needsSetup) {
-    return <SetupView />
-  }
-  if (needsAuth) {
-    return <AuthGate />
   }
 
   // The update provider wraps the whole shell so both the UpdateBanner and the

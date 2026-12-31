@@ -214,7 +214,9 @@ export default {
   // original Chinese wording.
   auth: {
     title: 'Access token required',
-    body: 'This server is reachable over the network, so it needs a token. Paste the token shown in the server startup banner.',
+    body: 'Enter the access token for this jcode server.',
+    expired: 'Your session has expired. Enter the current token to continue.',
+    signOut: 'Sign out',
     placeholder: 'Paste access token',
     show: 'Show',
     hide: 'Hide',
@@ -1099,6 +1101,7 @@ export default {
     allSet: "You're all set!",
     startCoding: 'Start coding',
     searchProviders: 'Search providers…',
+    catalogError: 'Could not load providers. Check your connection and retry.',
     noProviders: 'No providers found',
     selectProviderDesc: "Select the AI provider you'd like to use.",
     loadingProviders: 'Loading providers…',
