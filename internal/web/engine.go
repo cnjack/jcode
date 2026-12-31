@@ -12,6 +12,7 @@ import (
 
 	"github.com/cnjack/jcode/internal/flow"
 	"github.com/cnjack/jcode/internal/handler"
+	"github.com/cnjack/jcode/internal/mode"
 	"github.com/cnjack/jcode/internal/model"
 	"github.com/cnjack/jcode/internal/review"
 	"github.com/cnjack/jcode/internal/runner"
@@ -407,6 +408,9 @@ func (e *Engine) applyModelSwitch(ag *adk.ChatModelAgent, provider, model string
 func (e *Engine) applyModeSwitch(modeStr string, ag *adk.ChatModelAgent) {
 	e.emu.Lock()
 	defer e.emu.Unlock()
+	if e.env != nil {
+		e.env.Subagents.SetPlanMode(mode.Parse(modeStr).IsPlan())
+	}
 	e.mode = modeStr
 	if ag != nil {
 		e.agent = ag
@@ -1007,14 +1011,17 @@ func (s *Server) deleteEngine(taskID string) {
 func (e *Engine) teardown() {
 	e.teardownOnce.Do(func() {
 		e.retired.Store(true)
-		if e.pumpCancel != nil {
-			e.pumpCancel()
-		}
 		e.emu.Lock()
 		c := e.runCancel
 		e.emu.Unlock()
 		if c != nil {
 			c()
+		}
+		if e.env != nil {
+			e.env.Subagents.Shutdown()
+		}
+		if e.pumpCancel != nil {
+			e.pumpCancel()
 		}
 		// Best-effort wait for the run goroutine to flip running=false so its final
 		// RecordAssistant lands before we close.

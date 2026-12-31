@@ -770,3 +770,16 @@ func TestApprovalState_ReviewerLifecycle(t *testing.T) {
 		t.Errorf("reviewer should be cleared when leaving Auto mode")
 	}
 }
+
+func TestTaskManagerApprovalPolicy(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	s := NewApprovalState(t.TempDir(), false)
+	for _, tool := range []string{"task_get", "task_list"} {
+		if allowed, err := s.RequestApproval(t.Context(), tool, "{}"); err != nil || !allowed {
+			t.Errorf("%s: %v %v", tool, allowed, err)
+		}
+	}
+	if allowed, err := s.RequestApproval(t.Context(), "task_stop", `{"task_id":"other"}`); err == nil || allowed {
+		t.Fatal("task_stop bypassed approval")
+	}
+}

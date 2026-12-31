@@ -526,6 +526,18 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 		tplan := tools.NewPlanStore()
 		tappr := runner.NewApprovalStateWithMode(taskPwd, startMode)
 		twh := handler.NewWebHandler()
+		if !excludeInteractive {
+			tenv.Subagents = tools.NewSessionTasks(taskCfg.Subagent, twh.OnTaskActivity)
+			tenv.Subagents.SetActivitySources(tbg, nil)
+			tenv.Subagents.SetPlanMode(startMode.IsPlan())
+			tbg.SetNotifier(tenv.Subagents.CommandActivity)
+		}
+		taskManager := func(headless bool) *tools.SubagentTaskManager {
+			if headless {
+				return nil
+			}
+			return tenv.Subagents
+		}
 		tnotify := makeNotifyingHandler(twh)
 		tappr.SetHandler(tnotify)
 		// Provide the config/platform needed to lazily build the LLM reviewer when
@@ -680,15 +692,11 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 					ChatModel:    cm,
 					ModelFactory: factory,
 					Recorder:     trec,
-					Notifier: func(name, agentType string, done bool, result string, err error) {
-						twh.OnSubagentEvent(name, agentType, done, result, err)
-					},
-					ProgressFn: func(agentName, event, toolName, detail string) {
-						twh.OnSubagentProgress(agentName, event, toolName, detail)
-					},
-					AgentRoles: agentRoles,
+					TaskManager:  taskManager(headless),
+					AgentRoles:   agentRoles,
 				}),
 				tenv.NewWorkflowRunTool(&tools.WorkflowToolDeps{
+					TaskManager:  taskManager(headless),
 					ModelFactory: factory,
 					Recorder:     trec,
 					Loader:       taskFlowLoader,
@@ -735,6 +743,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 					ForceNoFocus: excludeInteractive || headless,
 				}))
 			}
+			all = append(all, taskManager(headless).TaskTools(false)...)
 			// Automation runs are unattended — drop interactive tools that would
 			// otherwise block on a human who isn't there (see dropInteractiveTools).
 			if excludeInteractive || headless {
@@ -755,6 +764,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 					BatchRequestFn: twh.RequestAskUser,
 				}),
 			}
+			plan = append(plan, tenv.Subagents.TaskTools(true)...)
 			// Plan mode gets the read-only browser subset (look, don't change).
 			plan = append(plan, tenv.NewBrowserPlanTools()...)
 			plan = append(plan, tenv.NewComputerPlanTools()...)
@@ -817,6 +827,7 @@ func runWebServer(parent context.Context, port int, host string, openBrowser boo
 				reminderSnapshot = prompts.SerializeEnvInfo(platform, taskPwd, "local", taskEnvInfo)
 			}
 			reminderMw := agent.NewReminderMiddleware(agent.ReminderConfig{
+				TaskManager:  taskManager(headless),
 				TodoStore:    tenv.TodoStore,
 				GoalStore:    tenv.GoalStore,
 				PlanStore:    tplan,

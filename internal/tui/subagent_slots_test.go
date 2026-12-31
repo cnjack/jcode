@@ -145,3 +145,19 @@ func TestAgentDoneClearsSubagentSlots(t *testing.T) {
 		t.Fatal("subagent display still active after run end")
 	}
 }
+
+func TestSubagentSameNameSlotsRequireIdentity(t *testing.T) {
+	m := newSubagentTestModel()
+	for _, id := range []string{"left", "right"} {
+		m.Update(SubagentStartMsg{TaskID: id, Name: "review", Type: "explore"})
+	}
+	for _, id := range []string{"", "unknown", "left"} {
+		m.Update(SubagentProgressMsg{TaskID: id, AgentName: "review", Event: "tool_call", ToolName: "read", Detail: `{"file_path":"a.go"}`})
+	}
+	m.Update(SubagentTokenUpdateMsg{TaskID: "right", Name: "review", TotalTokens: 25})
+	m.Update(SubagentDoneMsg{TaskID: "left", Name: "review"})
+	a, b := m.subagentSlots[0], m.subagentSlots[1]
+	if !a.done || b.done || a.steps != 1 || b.steps != 0 || a.tokens != 0 || b.tokens != 25 {
+		t.Fatalf("misrouted slots: %+v %+v", a, b)
+	}
+}

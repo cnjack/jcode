@@ -224,6 +224,26 @@ export default {
     retry: '重试连接',
   },
 
+  activity: {
+    approval: '待批准 · {n}',
+    approvalHint: '请在会话中的委派卡片上确认。',
+    active: '运行中 · {n}',
+    history: '任务记录 · {n}',
+    attention: '需关注 · {n}',
+    pending: '待运行',
+    running: '运行中',
+    stopping: '停止中',
+    completed: '已完成',
+    failed: '失败',
+    stopped: '已停止',
+    waiting: '等待消息',
+    result: '查看结果',
+    empty: '无输出',
+    unavailable: '活动不可用',
+    steps: '{n} 步',
+    tokens: '{n} 个 token',
+  },
+
   chat: {
     placeholder: '向 JCODE 提问，或输入 / 查看命令',
     goalPlaceholder: '描述目标 — Agent 会一直推进，直到可验证完成',

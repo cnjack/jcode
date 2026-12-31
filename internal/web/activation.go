@@ -549,6 +549,9 @@ func hydrateConversationEngine(
 	if eng.approvalState != nil {
 		eng.approvalState.SetSessionMode(restoredMode)
 	}
+	if eng.env != nil {
+		eng.env.Subagents.SetPlanMode(restoredMode.IsPlan())
+	}
 	if eng.todoStore != nil {
 		items := make([]tools.TodoItem, len(state.Todos))
 		for i, item := range state.Todos {

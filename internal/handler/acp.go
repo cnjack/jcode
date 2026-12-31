@@ -13,6 +13,7 @@ import (
 
 	"github.com/cnjack/jcode/internal/config"
 	"github.com/cnjack/jcode/internal/mode"
+	"github.com/cnjack/jcode/internal/tools"
 )
 
 // logACPError logs a failed ACP SessionUpdate to the debug log.
@@ -819,6 +820,35 @@ func (h *ACPHandler) OnTokenUpdate(info TokenUsage) {
 }
 
 // --- Subagent events ---
+
+// OnTaskActivity uses the active ACP occurrence. A background launch
+// completes its original row immediately, so never patch a later reused ID.
+func (h *ACPHandler) OnTaskActivity(ev tools.SubagentActivity) {
+	if ev.Task.Background || ev.Task.ParentID != "" || ev.Task.CallID == "" {
+		return
+	}
+	h.mu.Lock()
+	id := uniqueACPToolCallID(h.einoToACP[ev.Task.CallID])
+	h.mu.Unlock()
+	if id == "" {
+		return
+	}
+	var text string
+	switch ev.Event {
+	case "start":
+		text = ev.Task.AgentType + " subagent started"
+	case "tool_call", "tool_result":
+		text = subagentProgressLine(ev.Event, ev.ToolName, ev.Detail)
+	default:
+		return
+	}
+	if err := h.conn.SessionUpdate(context.Background(), acp.SessionNotification{
+		SessionId: h.sessionID,
+		Update:    acp.UpdateToolCall(id, acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(text))})),
+	}); err != nil {
+		logACPError("TaskActivity", err)
+	}
+}
 
 // OnSubagentEvent bridges subagent lifecycle events (tools.SubagentNotifier)
 // onto the "subagent" tool call as tool_call_update notifications. The final

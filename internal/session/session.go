@@ -315,6 +315,7 @@ type Entry struct {
 	Todos []TodoSnapshotItem `json:"todos,omitempty"`
 
 	// subagent_start / subagent_result fields
+	SubagentID   string `json:"subagent_id,omitempty"`
 	SubagentName string `json:"subagent_name,omitempty"`
 	SubagentType string `json:"subagent_type,omitempty"`
 
@@ -1224,6 +1225,26 @@ func (r *Recorder) RecordGoalUpdate(objective, status string, tokensUsed, create
 // RecordTodoSnapshot appends a full todo list snapshot entry.
 func (r *Recorder) RecordTodoSnapshot(todos []TodoSnapshotItem) {
 	_ = r.writeEntry(Entry{Type: EntryTodoSnapshot, Todos: todos})
+}
+
+// RecordChildStart links new child records to their parent tool call. The
+// async launch must be recorded before even an immediately completed result.
+func (r *Recorder) RecordChildStart(name, agentType, id, callID string, background bool) {
+	e := Entry{Type: EntrySubagentStart, SubagentID: id, SubagentName: name, SubagentType: agentType, ToolCallID: callID}
+	_ = r.writeEntry(e)
+	if background {
+		e.Type = EntrySubagentAsync
+		e.Output = id
+		_ = r.writeEntry(e)
+	}
+}
+
+func (r *Recorder) RecordChildResult(name, output, id, callID string, err error) {
+	e := Entry{Type: EntrySubagentResult, SubagentID: id, SubagentName: name, Output: output, ToolCallID: callID}
+	if err != nil {
+		e.Error = err.Error()
+	}
+	_ = r.writeEntry(e)
 }
 
 // RecordSubagentStart appends a subagent launch entry.

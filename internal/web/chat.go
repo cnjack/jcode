@@ -590,16 +590,25 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	}
 
 	eng := s.resolveEngine(taskID)
-	if eng == nil || !eng.running.Load() {
+	if eng == nil {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "not_running"})
 		return
 	}
 
 	eng.emu.Lock()
 	cancel := eng.runCancel
+	running := eng.running.Load()
 	eng.emu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if eng.env != nil && eng.env.Subagents != nil {
+		running = running || eng.env.Subagents.RunningCount() > 0
+		eng.env.Subagents.StopAll()
+	}
+	if !running {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "not_running"})
+		return
 	}
 
 	// The runner owns the run lifecycle: it observes the cancellation and emits

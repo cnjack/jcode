@@ -115,6 +115,9 @@ func (s *acpSession) prepareModeLocked(target mode.SessionMode) (*adk.ChatModelA
 }
 
 func (s *acpSession) publishModeLocked(target mode.SessionMode, candidate *adk.ChatModelAgent) {
+	if s.env != nil {
+		s.env.Subagents.SetPlanMode(target.IsPlan())
+	}
 	s.ag = candidate
 	s.mode = acpModeID(target)
 	s.approvalState.SetSessionMode(target)
@@ -172,6 +175,9 @@ func (s *acpSession) recentTranscript() []review.Msg {
 }
 
 func (s *acpSession) Close() {
+	if s.env != nil {
+		s.env.Subagents.Shutdown()
+	}
 	s.mu.Lock()
 	env := s.env
 	if s.rec != nil {
@@ -577,6 +583,9 @@ func (a *acpAgent) buildAgentSession(
 	// bridge its lifecycle/progress callbacks into ACP tool_call_update
 	// notifications (parity with the TUI notifier and the web SSE events).
 	acpHandler := handler.NewACPHandler(a.conn, sessionID, pwd)
+	env.Subagents = tools.NewSessionTasks(cfg.Subagent, acpHandler.OnTaskActivity)
+	env.Subagents.SetActivitySources(bgManager, nil)
+	env.Subagents.SetPlanMode(startupMode.IsPlan())
 
 	// Publish the developer logging toggle (Settings → Developer) before the
 	// first logger / tracer is built. Tracing also respects the developer
@@ -620,11 +629,11 @@ func (a *acpAgent) buildAgentSession(
 			ModelFactory: factory,
 			Recorder:     rec,
 			Tracer:       tracer,
-			Notifier:     acpHandler.OnSubagentEvent,
-			ProgressFn:   acpHandler.OnSubagentProgress,
+			TaskManager:  env.Subagents,
 			AgentRoles:   agentRoles,
 		}),
 		env.NewWorkflowRunTool(&tools.WorkflowToolDeps{
+			TaskManager:  env.Subagents,
 			ModelFactory: factory,
 			Recorder:     rec,
 			Tracer:       tracer,
@@ -682,6 +691,7 @@ func (a *acpAgent) buildAgentSession(
 	// todo tools they only mutate session metadata, and the continuation
 	// guard runs in every mode, so the agent must be able to inspect and
 	// complete/block an active goal here too.
+	allTools = append(allTools, env.Subagents.TaskTools(false)...)
 	planTools := []tool.BaseTool{
 		env.NewReadTool(),
 		env.NewPlanExecuteTool(),
@@ -690,6 +700,7 @@ func (a *acpAgent) buildAgentSession(
 		env.NewGoalSetTool(), env.NewGoalGetTool(), env.NewGoalUpdateTool(),
 		env.NewAutomationListTool(),
 	}
+	planTools = append(planTools, env.Subagents.TaskTools(true)...)
 	planTools = append(planTools, env.NewComputerPlanTools()...)
 
 	normalPrompt := prompts.GetSystemPrompt(platform, pwd, "local", envInfo, skillLoader.Descriptions())
@@ -767,6 +778,7 @@ func (a *acpAgent) buildAgentSession(
 	handlers = append(handlers, agent.NewTurnToolResultBudgetMiddleware(0))
 
 	reminderMw := agent.NewReminderMiddleware(agent.ReminderConfig{
+		TaskManager:  env.Subagents,
 		TodoStore:    env.TodoStore,
 		GoalStore:    env.GoalStore,
 		EnvLabel:     "local",
@@ -1132,6 +1144,9 @@ func (a *acpAgent) Cancel(_ context.Context, params acp.CancelNotification) erro
 		sess.cancel()
 	}
 	sess.mu.Unlock()
+	if sess.env != nil && sess.env.Subagents != nil {
+		sess.env.Subagents.StopAll()
+	}
 	return nil
 }
 

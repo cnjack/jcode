@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -18,15 +19,17 @@ type taskListInput struct {
 	StatusFilter string `json:"status_filter"`
 }
 
-type taskListEntry struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	AgentType string `json:"agent_type"`
-	Model     string `json:"model,omitempty"`
-	Status    string `json:"status"`
-	Started   string `json:"started"`
-	Ended     string `json:"ended,omitempty"`
-	Error     string `json:"error,omitempty"`
+// TaskTools exposes lookup and bounded waits in plan mode. Stopping a
+// task changes session state and goes through the normal approval path.
+func (m *SubagentTaskManager) TaskTools(plan bool) []tool.BaseTool {
+	if m == nil {
+		return nil
+	}
+	result := []tool.BaseTool{NewTaskListTool(m), NewTaskGetTool(m)}
+	if !plan {
+		result = append(result, NewTaskStopTool(m))
+	}
+	return result
 }
 
 // NewTaskListTool creates the task_list tool.
@@ -41,11 +44,11 @@ type taskListTool struct {
 func (t *taskListTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	return &schema.ToolInfo{
 		Name: "task_list",
-		Desc: "List subagent tasks. Optionally filter by status: pending, running, completed, failed, stopped.",
+		Desc: "List session activity including delegated agents, workflows, commands and teammates. Optionally filter by status: pending, running, stopping, completed, failed, stopped.",
 		ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
 			"status_filter": {
 				Type: schema.String,
-				Desc: "Filter by status (optional). One of: pending, running, completed, failed, stopped.",
+				Desc: "Filter by status (optional). One of: pending, running, stopping, completed, failed, stopped.",
 			},
 		}),
 	}, nil
@@ -56,24 +59,11 @@ func (t *taskListTool) InvokableRun(_ context.Context, argumentsInJSON string, _
 	if argumentsInJSON != "" {
 		_ = json.Unmarshal([]byte(argumentsInJSON), &input)
 	}
-	tasks := t.mgr.List(SubagentTaskStatus(input.StatusFilter))
-	entries := make([]taskListEntry, 0, len(tasks))
-	for _, tk := range tasks {
-		e := taskListEntry{
-			ID:        tk.ID,
-			Name:      tk.Name,
-			AgentType: tk.AgentType,
-			Model:     tk.Model,
-			Status:    string(tk.Status),
-			Started:   tk.Started.Format(time.RFC3339),
-			Error:     tk.Error,
-		}
-		if !tk.Ended.IsZero() {
-			e.Ended = tk.Ended.Format(time.RFC3339)
-		}
-		entries = append(entries, e)
+	tasks := t.mgr.Activities(SubagentTaskStatus(input.StatusFilter))
+	for _, task := range tasks {
+		task.Recent = nil
 	}
-	data, _ := json.MarshalIndent(entries, "", "  ")
+	data, _ := json.Marshal(tasks)
 	return string(data), nil
 }
 
@@ -82,21 +72,10 @@ func (t *taskListTool) InvokableRun(_ context.Context, argumentsInJSON string, _
 // ---------------------------------------------------------------------------
 
 type taskGetInput struct {
-	TaskID string `json:"task_id"`
-}
-
-type taskGetOutput struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	AgentType string `json:"agent_type"`
-	Model     string `json:"model,omitempty"`
-	Status    string `json:"status"`
-	Depth     int    `json:"depth"`
-	ParentID  string `json:"parent_id,omitempty"`
-	Output    string `json:"output,omitempty"`
-	Error     string `json:"error,omitempty"`
-	Started   string `json:"started"`
-	Ended     string `json:"ended,omitempty"`
+	TaskID  string   `json:"task_id"`
+	TaskIDs []string `json:"task_ids"`
+	Wait    string   `json:"wait"`
+	Timeout int      `json:"timeout_seconds"`
 }
 
 // NewTaskGetTool creates the task_get tool.
@@ -111,43 +90,72 @@ type taskGetTool struct {
 func (t *taskGetTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	return &schema.ToolInfo{
 		Name: "task_get",
-		Desc: "Get detailed information about a specific subagent task by its ID.",
+		Desc: "Read any task by ID. Group lookups and waits accept delegated agent and flow IDs only. A timeout returns partial status and does not stop work. Do not claim completion while tasks are running or stopping.",
 		ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
 			"task_id": {
-				Type: schema.String, Desc: "The task ID (e.g. bg_subagent_1)", Required: true,
+				Type: schema.String, Desc: "Single task ID. Supply this or task_ids.",
+			},
+			"task_ids": {
+				Type: schema.Array, ElemInfo: &schema.ParameterInfo{Type: schema.String}, Desc: "One to 64 distinct task IDs.",
+			},
+			"wait": {
+				Type: schema.String, Enum: []string{"none", "any", "all"}, Desc: "none (default) returns now. any waits for the first terminal task. all waits for every result, including failures.",
+			},
+			"timeout_seconds": {
+				Type: schema.Integer, Desc: "1 to 120 seconds for any/all (default 30).",
 			},
 		}),
 	}, nil
 }
 
-func (t *taskGetTool) InvokableRun(_ context.Context, argumentsInJSON string, _ ...tool.Option) (string, error) {
+func (t *taskGetTool) InvokableRun(ctx context.Context, argumentsInJSON string, _ ...tool.Option) (string, error) {
 	var input taskGetInput
 	if err := json.Unmarshal([]byte(argumentsInJSON), &input); err != nil {
 		return fmt.Sprintf("failed to parse input: %v", err), nil
 	}
-	if input.TaskID == "" {
-		return "task_id is required", nil
+	if input.TaskID != "" && len(input.TaskIDs) > 0 {
+		return "supply task_id or task_ids, not both", nil
 	}
-	tk, err := t.mgr.Get(input.TaskID)
-	if err != nil {
+	if input.Timeout < 0 || input.Timeout > 120 {
+		return "timeout_seconds must be between 1 and 120", nil
+	}
+	if input.TaskID != "" && (input.Wait == "" || input.Wait == "none") {
+		task, err := t.mgr.Activity(input.TaskID)
+		if err != nil {
+			return fmt.Sprintf("error: %v", err), nil
+		}
+		task.Recent = nil
+		data, _ := json.Marshal(task)
+		return string(data), nil
+	}
+	if input.TaskID != "" {
+		input.TaskIDs = []string{input.TaskID}
+	}
+	if len(input.TaskIDs) == 0 {
+		return "task_id or task_ids is required", nil
+	}
+	if input.Timeout == 0 {
+		input.Timeout = 30
+	}
+	timeout := time.Duration(input.Timeout) * time.Second
+	switch input.Wait {
+	case "", "none":
+		timeout = 0
+	case "all", "any":
+	default:
+		return "wait must be none, any or all", nil
+	}
+	wait, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	tasks, err := t.mgr.Wait(wait, input.TaskIDs, input.Wait != "any")
+	if err != nil && !errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Sprintf("error: %v", err), nil
 	}
-	out := taskGetOutput{
-		ID:        tk.ID,
-		Name:      tk.Name,
-		AgentType: tk.AgentType,
-		Model:     tk.Model,
-		Status:    string(tk.Status),
-		Depth:     tk.Depth,
-		ParentID:  tk.ParentID,
-		Output:    tk.Output,
-		Error:     tk.Error,
-		Started:   tk.Started.Format(time.RFC3339),
+	if input.TaskID != "" {
+		data, _ := json.Marshal(tasks[0])
+		return string(data), nil
 	}
-	if !tk.Ended.IsZero() {
-		out.Ended = tk.Ended.Format(time.RFC3339)
-	}
-	data, _ := json.MarshalIndent(out, "", "  ")
+	data, _ := json.Marshal(map[string]any{"tasks": tasks, "timed_out": err != nil && timeout > 0})
 	return string(data), nil
 }
 
@@ -171,7 +179,7 @@ type taskStopTool struct {
 func (t *taskStopTool) Info(_ context.Context) (*schema.ToolInfo, error) {
 	return &schema.ToolInfo{
 		Name: "task_stop",
-		Desc: "Stop a running background subagent task by its ID.",
+		Desc: "Request cancellation of a delegated task, workflow step or background command by ID. Use team controls for teammates.",
 		ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
 			"task_id": {
 				Type: schema.String, Desc: "The task ID to stop", Required: true,
@@ -188,8 +196,8 @@ func (t *taskStopTool) InvokableRun(_ context.Context, argumentsInJSON string, _
 	if input.TaskID == "" {
 		return "task_id is required", nil
 	}
-	if err := t.mgr.Stop(input.TaskID); err != nil {
+	if err := t.mgr.StopActivity(input.TaskID); err != nil {
 		return fmt.Sprintf("error: %v", err), nil
 	}
-	return fmt.Sprintf("task %s stopped", input.TaskID), nil
+	return fmt.Sprintf("task %s cancellation requested", input.TaskID), nil
 }

@@ -106,6 +106,7 @@ export interface SessionEntry {
   todos?: { id: number; title: string; status: string }[]
 
   // subagent fields
+  subagent_id?: string
   subagent_name?: string
   subagent_type?: string
 
@@ -807,8 +808,39 @@ export interface ToolCall {
   presentation?: ToolResultPresentation
 }
 
+export interface ActivityStep {
+  id: string
+  index: number
+  name: string
+  args: string
+  done: boolean
+}
+
+export interface Activity {
+  id: string
+  kind: 'subagent' | 'flow' | 'team' | 'command'
+  call_id?: string
+  parent_id?: string
+  background?: boolean
+  name: string
+  agent_type?: string
+  model?: string
+  status: 'pending' | 'running' | 'stopping' | 'completed' | 'failed' | 'stopped'
+  waiting_for?: string
+  sequence: number
+  steps?: number
+  last_tool?: string
+  tokens?: number
+  recent?: ActivityStep[]
+  started: string
+  ended?: string
+  output?: string
+  error?: string
+}
+
 /** Subagent lifecycle event (start/done). */
 export interface SubagentEventData {
+  task?: Activity
   name: string
   agent_type: string
   done: boolean
@@ -818,6 +850,8 @@ export interface SubagentEventData {
 
 /** Subagent intermediate progress (inner tool calls). */
 export interface SubagentProgressData {
+  task?: Activity
+  step?: ActivityStep
   agent_name: string
   event: string // "tool_call" | "tool_result"
   tool_name: string

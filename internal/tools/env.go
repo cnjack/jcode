@@ -35,7 +35,8 @@ type Env struct {
 	GoalStore   *GoalStore
 	FileTracker *FileTracker
 	OnEnvChange func(envLabel string, isLocal bool, err error)
-	Depth       int // subagent nesting depth, 0 for top-level
+	Depth       int                  // subagent nesting depth, 0 for top-level
+	Subagents   *SubagentTaskManager // only set on a top-level interactive session
 
 	// AutomationStore is the process-wide automation store shared with the web
 	// server and its scheduler. The automation_create tool MUST write through it

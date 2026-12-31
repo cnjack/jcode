@@ -161,6 +161,9 @@ func (et *executeTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 	// Background mode: delegate to BackgroundManager and return immediately.
 	if input.Background && et.bm != nil {
 		taskID := et.bm.Run(ctx, input.Command)
+		if taskID == "" {
+			return "Background task was not started because the session is closing or the request was cancelled.", nil
+		}
 		return fmt.Sprintf("Background task %s started: %s\nUse check_background to check status.", taskID, input.Command), nil
 	}
 

@@ -12,6 +12,8 @@
  * a select() that projects to RuntimeState (see app/runtime.ts).
  */
 
+import { applyActivity, attachActivity, type Delegation } from './activity'
+import type { Activity, ActivityStep } from '../lib/types'
 import type { StartupPhase } from './access'
 import { outbox } from './outbox'
 import { configureStore, createSlice, createAsyncThunk } from '@reduxjs/toolkit'
@@ -133,6 +135,9 @@ export function replayTimeline(entries: SessionEntry[], sessionRunning: boolean)
       if (e.tool_call_id) pendingToolCalls.set(e.tool_call_id, tc)
       unresolvedToolCalls.add(tc)
       if (tc.operationID) toolsByOperationID.set(tc.operationID, tc)
+    } else if (e.type === 'subagent_start' && e.subagent_id && e.tool_call_id) {
+      const host: Delegation | undefined = pendingToolCalls.get(e.tool_call_id)
+      if (host?.name === 'subagent' && !host.activityID) host.activityID = e.subagent_id
     } else if (e.type === 'tool_result') {
       const tc = findReplayTool(e, pendingToolCalls, toolsByOperationID, timeline)
       if (!tc) continue
@@ -523,6 +528,8 @@ function applyResolvedToolFields(tool: ToolCall, fields: ResolvedToolFields): vo
 // ═══════════════════════════════════════════════════════════════════════════
 
 interface ChatState {
+  activityEpoch: number
+  activities: Activity[]
   timeline: ThreadItem[]
   isRunning: boolean
   /** A session resume (replay) is in flight — the chat pane shows a skeleton
@@ -536,6 +543,8 @@ interface ChatState {
 }
 
 const initialChat: ChatState = {
+  activityEpoch: 0,
+  activities: [],
   timeline: [],
   isRunning: false,
   sessionLoading: false,
@@ -555,6 +564,8 @@ const chatSlice = createSlice({
   initialState: initialChat,
   reducers: {
     clearChat(s) {
+      s.activityEpoch++
+      s.activities = []
       s.timeline = []
       s.isRunning = false
       s.tokenSnapshot = null
@@ -616,6 +627,7 @@ const chatSlice = createSlice({
           operationID?: string
           approvalID?: string
           approvalGranted?: boolean
+          activityID?: string
         }
       },
     ) {
@@ -672,6 +684,12 @@ const chatSlice = createSlice({
           item.data.phase = a.payload.phase ?? item.data.phase
           item.data.operationID = a.payload.operationID ?? item.data.operationID
           item.data.approvalID = a.payload.approvalID ?? item.data.approvalID
+          if (a.payload.activityID && item.data.name === 'subagent') {
+            const parent: Delegation = item.data
+            parent.activityID = a.payload.activityID
+            const task = s.activities.find(task => task.id === a.payload.activityID)
+            if (task) attachActivity(s.timeline, task)
+          }
           return
         }
       }
@@ -714,8 +732,9 @@ const chatSlice = createSlice({
           return
         }
       }
-      const tc: ToolCall = {
+      const tc: Delegation = {
         id: genId('tool'),
+        activityID: a.payload.activityID,
         name: a.payload.name,
         args: a.payload.args,
         toolCallID: a.payload.toolCallID,
@@ -733,6 +752,11 @@ const chatSlice = createSlice({
         approvalID: a.payload.approvalID,
       }
       s.timeline.push({ kind: 'tool', data: tc, seq: nextSeq() })
+      if (tc.name === 'subagent') {
+        for (const task of s.activities) {
+          if (task.call_id === tc.toolCallID) attachActivity(s.timeline, task)
+        }
+      }
     },
     progressToolCall(
       s,
@@ -1003,32 +1027,11 @@ const chatSlice = createSlice({
       ;(tc as ToolCall & { askUserTaskId?: string }).askUserTaskId = a.payload.taskId
       s.timeline.push({ kind: 'tool', data: tc, seq: nextSeq() })
     },
-    addSubagentProgress(s, a: { payload: { event: string; toolName: string; detail: string } }) {
-      for (let i = s.timeline.length - 1; i >= 0; i--) {
-        const item = s.timeline[i]
-        if (item.kind !== 'tool' || item.data.name !== 'subagent' || item.data.status !== 'running') continue
-        item.data.children ??= []
-        if (a.payload.event === 'tool_call') {
-          item.data.children.push({
-            id: genId('sub_tc'),
-            name: a.payload.toolName,
-            args: a.payload.detail,
-            status: 'running',
-            timestamp: Date.now(),
-            displayInfo: extractToolDisplayInfo(a.payload.toolName, a.payload.detail),
-          })
-        } else if (a.payload.event === 'tool_result') {
-          for (let j = item.data.children.length - 1; j >= 0; j--) {
-            const child = item.data.children[j]
-            if (child.name === a.payload.toolName && child.status === 'running') {
-              child.output = a.payload.detail
-              child.status = 'done'
-              break
-            }
-          }
-        }
-        break
-      }
+    activityReceived(s, a: { payload: { task: Activity; step?: ActivityStep } }) {
+      applyActivity(s, a.payload.task, a.payload.step)
+    },
+    activitiesLoaded(s, a: { payload: Activity[] }) {
+      for (const task of a.payload) applyActivity(s, task)
     },
     setApprovalResolving(s, a: { payload: { id: string; resolving: boolean } }) {
       const item = s.timeline.find((i) => i.kind === 'approval' && i.data.id === a.payload.id)

@@ -258,3 +258,214 @@ func TestTaskManager_ConcurrentSubmit(t *testing.T) {
 		t.Fatalf("expected 10 tasks, got %d", len(all))
 	}
 }
+
+func TestTaskManagerAtomicAdmissionAndDrain(t *testing.T) {
+	mgr := NewSubagentTaskManager(1, 4)
+	ready, exit := make(chan struct{}), make(chan struct{})
+	entered := make(chan struct{})
+	ids := make(chan string, 16)
+	var wg sync.WaitGroup
+	for range 16 {
+		wg.Go(func() {
+			<-ready
+			id, _, err := mgr.Submit(t.Context(), &SubagentTask{Name: "same"}, func(context.Context) (string, error) {
+				close(entered)
+				<-exit
+				return "late success", nil
+			}, true)
+			if err == nil {
+				ids <- id
+			}
+		})
+	}
+	close(ready)
+	wg.Wait()
+	close(ids)
+	if len(ids) != 1 || len(mgr.List("")) != 1 {
+		t.Fatalf("admitted %d", len(ids))
+	}
+	id := <-ids
+	<-entered
+	for range 2 {
+		if err := mgr.Stop(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state, err := mgr.Get(id)
+	if err != nil || state.Status != TaskStatusStopping || mgr.RunningCount() != 1 || len(mgr.DrainNotifications()) > 0 {
+		t.Fatalf("early release: %+v %v", state, err)
+	}
+	if _, _, err = mgr.Submit(t.Context(), &SubagentTask{}, func(context.Context) (string, error) { return "", nil }, true); err == nil {
+		t.Fatal("stopping worker lost its slot")
+	}
+	close(exit)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	done, err := mgr.Wait(ctx, []string{id}, true)
+	if err != nil || len(done) != 1 || done[0].Status != TaskStatusStopped || done[0].Output != "" {
+		t.Fatalf("late success: %+v %v", done, err)
+	}
+	if len(mgr.DrainNotifications()) != 1 || len(mgr.DrainNotifications()) != 0 || mgr.RunningCount() != 0 {
+		t.Fatal("expected one notification and no running tasks")
+	}
+}
+
+func TestTaskManagerWaitAllAndTeardown(t *testing.T) {
+	mgr := NewSubagentTaskManager(2, 2)
+	turn, cancelTurn := context.WithCancel(t.Context())
+	running := make(chan struct{})
+	id, _, err := mgr.Submit(turn, &SubagentTask{}, func(ctx context.Context) (string, error) {
+		close(running)
+		<-ctx.Done()
+		return "", ctx.Err()
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-running
+	cancelTurn()
+	failed, _, err := mgr.Submit(t.Context(), &SubagentTask{}, func(context.Context) (string, error) {
+		return "", fmt.Errorf("failed child")
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{id, failed}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	first, err := mgr.Wait(ctx, ids, false)
+	if err != nil || first[0].Status != TaskStatusRunning || first[1].Status != TaskStatusFailed {
+		t.Fatalf("any %+v %v", first, err)
+	}
+	expired, expire := context.WithTimeout(ctx, 0)
+	defer expire()
+	all, err := mgr.Wait(expired, ids, true)
+	if err != context.DeadlineExceeded || len(all) != 2 || all[0].Status != TaskStatusRunning {
+		t.Fatalf("all returned early %+v %v", all, err)
+	}
+	mgr.Close(ctx)
+	all, err = mgr.Wait(ctx, ids, true)
+	if err != nil || all[0].Status != TaskStatusStopped || all[1].Status != TaskStatusFailed {
+		t.Fatalf("close %+v %v", all, err)
+	}
+	if _, _, err = mgr.Submit(ctx, &SubagentTask{}, nil, true); err == nil {
+		t.Fatal("closed session accepted task")
+	}
+}
+
+func TestTaskManagerObserverReentryAndIsolation(t *testing.T) {
+	var events []SubagentActivity
+	var mgr *SubagentTaskManager
+	mgr = NewSessionTasks(nil, func(e SubagentActivity) {
+		events = append(events, e)
+		_, _ = mgr.Get(e.Task.ID)
+	})
+	id, _, err := mgr.Submit(t.Context(), &SubagentTask{CallID: "parent"}, func(ctx context.Context) (string, error) {
+		mgr.Report(ctx, SubagentActivity{Event: "tool_call", ToolName: "read", StepID: "child"})
+		return "private output", nil
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 3 || events[1].StepID != "child" || events[1].Task.ID != id || events[1].Task.CallID != "parent" || events[2].Task.Sequence != 3 || events[2].Task.Output != "" {
+		t.Fatalf("%+v", events)
+	}
+	if _, err := NewSessionTasks(nil, nil).Get(id); err == nil {
+		t.Fatal("cross session lookup")
+	}
+}
+
+func TestTaskManagerPlanRevokesWritesAndResetIsolatesCommands(t *testing.T) {
+	bm := newBgManagerForTest(t)
+	m := NewSessionTasks(nil, nil)
+	m.SetActivitySources(bm, nil)
+	t.Cleanup(m.Shutdown)
+	entered := make(chan struct{})
+	id, _, err := m.Submit(t.Context(), &SubagentTask{mayWrite: true}, func(ctx context.Context) (string, error) {
+		close(entered)
+		<-ctx.Done()
+		return "late", nil
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-entered
+	m.SetPlanMode(true)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	tasks, err := m.Wait(ctx, []string{id}, true)
+	if err != nil || tasks[0].Status != TaskStatusStopped {
+		t.Fatalf("revoke %v %v", tasks, err)
+	}
+	fn := func(context.Context) (string, error) { return "ok", nil }
+	if _, _, err = m.Submit(ctx, &SubagentTask{mayWrite: true}, fn, true); err == nil {
+		t.Fatal("write allowed in plan mode")
+	}
+	if _, _, err = m.Submit(ctx, &SubagentTask{}, fn, false); err != nil {
+		t.Fatal(err)
+	}
+	m.SetPlanMode(false)
+	if _, _, err = m.Submit(ctx, &SubagentTask{mayWrite: true}, fn, false); err != nil {
+		t.Fatal(err)
+	}
+	command := bm.Run(ctx, "echo private")
+	waitBgTask(t, bm, command)
+	if err = m.Reset(); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Activities("")) != 0 || len(bm.DrainNotifications()) != 0 {
+		t.Fatal("previous session leaked")
+	}
+	m.Shutdown()
+	if bm.Run(ctx, "echo detached") != "" {
+		t.Fatal("closed manager admitted command")
+	}
+}
+
+func TestTaskManagerToolSchemasAndResults(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	env := NewEnv(t.TempDir(), "linux/amd64")
+	m := NewSessionTasks(nil, nil)
+	for _, tc := range []struct {
+		env  *Env
+		mgr  *SubagentTaskManager
+		want bool
+	}{{env, nil, false}, {env, m, true}, {env.CloneForSubagent(), m, false}} {
+		invoke := tc.env.NewSubagentTool(&SubagentDeps{TaskManager: tc.mgr})
+		info, err := invoke.Info(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		js, err := info.ToJSONSchema()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (js.Properties.Value("run_in_background") != nil) != tc.want {
+			t.Fatalf("unexpected schema for depth %d", tc.env.Depth)
+		}
+		if !tc.want {
+			if _, err := invoke.InvokableRun(t.Context(), `{"name":"review","prompt":"read","run_in_background":true}`); err == nil {
+				t.Fatal("unsupported background accepted")
+			}
+		}
+	}
+	id, _, err := m.Submit(t.Context(), &SubagentTask{}, func(context.Context) (string, error) { return "child result", nil }, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := NewTaskGetTool(m)
+	for _, tc := range []struct{ input, want string }{
+		{`{"task_id":"ID"}`, `"output":"child result"`},
+		{`{"task_ids":["ID"],"wait":"all"}`, `"timed_out":false`},
+		{`{"task_ids":["ID"],"wait":"any"}`, `"status":"completed"`},
+		{`{"task_id":"ID","task_ids":["ID"]}`, "not both"},
+		{`{"task_ids":["ID","ID"]}`, "duplicate"},
+		{`{"task_ids":["ID"],"wait":"never"}`, "wait must"},
+		{`{"task_id":"ID","timeout_seconds":121}`, "between"},
+	} {
+		out, err := get.InvokableRun(t.Context(), strings.ReplaceAll(tc.input, "ID", id))
+		if err != nil || !strings.Contains(out, tc.want) {
+			t.Errorf("%s: %s %v", tc.input, out, err)
+		}
+	}
+}

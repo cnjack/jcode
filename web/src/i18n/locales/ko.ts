@@ -227,6 +227,26 @@ export default {
     retry: '다시 연결',
   },
 
+  activity: {
+    approval: '승인 대기 · {n}',
+    approvalHint: '대화 내 위임 카드에서 확인하세요.',
+    active: '실행 중 · {n}',
+    history: '작업 기록 · {n}',
+    attention: '확인 필요 · {n}',
+    pending: '대기 중',
+    running: '실행 중',
+    stopping: '중지 중',
+    completed: '완료',
+    failed: '실패',
+    stopped: '중지됨',
+    waiting: '메시지 대기 중',
+    result: '결과 보기',
+    empty: '출력 없음',
+    unavailable: '작업 정보를 가져올 수 없습니다',
+    steps: '{n}단계',
+    tokens: '토큰 {n}개',
+  },
+
   chat: {
     placeholder: 'JCODE에게 질문하거나 /를 입력해 명령어 확인',
     goalPlaceholder: '목표를 설명하세요 — 에이전트가 검증 가능하게 완료될 때까지 추구합니다',

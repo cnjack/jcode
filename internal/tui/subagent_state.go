@@ -10,7 +10,7 @@ import (
 
 // ─── Per-subagent progress slots (P3-11) ───
 //
-// Subagent lifecycle events carry the subagent's name, so parallel subagents
+// Subagent lifecycle events carry a task ID, so parallel subagents
 // (batched `subagent` tool calls or coordinator fan-out) each get their own
 // slot instead of overwriting one shared progress box. Slots are ordered by
 // start time; completed slots stay visible (as a one-line summary) while
@@ -19,6 +19,7 @@ import (
 
 // subagentSlot tracks one running (or just-finished) subagent.
 type subagentSlot struct {
+	taskID    string
 	name      string
 	agentType string
 	steps     int      // tool calls so far
@@ -47,12 +48,21 @@ func (m *Model) startSubagentSlot(name, agentType string) *subagentSlot {
 	return s
 }
 
-// findActiveSubagent returns the most recently started slot with the given
-// name that hasn't finished. When the name doesn't match any slot (defensive:
-// event source and display disagree) it falls back to the sole active slot,
-// preserving the old single-subagent behavior.
+func (m *Model) taskSlot(id, name string) *subagentSlot {
+	if id == "" {
+		return m.findActiveSubagent(name)
+	}
+	for _, slot := range m.subagentSlots {
+		if !slot.done && slot.taskID == id {
+			return slot
+		}
+	}
+	return nil
+}
+
+// Legacy events without IDs can only bind to a unique name or a sole slot.
 func (m *Model) findActiveSubagent(name string) *subagentSlot {
-	var sole *subagentSlot
+	var sole, match *subagentSlot
 	active := 0
 	for i := len(m.subagentSlots) - 1; i >= 0; i-- {
 		s := m.subagentSlots[i]
@@ -60,12 +70,18 @@ func (m *Model) findActiveSubagent(name string) *subagentSlot {
 			continue
 		}
 		if s.name == name {
-			return s
+			if match != nil {
+				return nil
+			}
+			match = s
 		}
 		active++
 		if sole == nil {
 			sole = s
 		}
+	}
+	if match != nil {
+		return match
 	}
 	if active == 1 {
 		return sole

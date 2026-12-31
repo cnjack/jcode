@@ -102,6 +102,7 @@ type interactiveState struct {
 	agentRunning atomic.Bool
 
 	// Agent cancellation
+	cancelMu   sync.Mutex
 	cancelFunc context.CancelFunc // used to cancel a running agent job
 	runCtx     context.Context    // per-run context, non-nil while agent is running
 }
@@ -174,14 +175,13 @@ func (s *interactiveState) buildAllTools() []tool.BaseTool {
 		s.env.NewSubagentTool(&tools.SubagentDeps{
 			ChatModel:    s.chatModel,
 			ModelFactory: factory,
-			Notifier:     s.subagentNotifier,
-			ProgressFn:   s.subagentProgress,
-			TokenFn:      s.subagentTokenFn,
+			TaskManager:  s.env.Subagents,
 			Recorder:     s.rec,
 			Tracer:       s.langfuseTracer,
 			AgentRoles:   agentRoles,
 		}),
 		s.env.NewWorkflowRunTool(&tools.WorkflowToolDeps{
+			TaskManager:  s.env.Subagents,
 			ModelFactory: factory,
 			Recorder:     s.rec,
 			Tracer:       s.langfuseTracer,
@@ -196,6 +196,7 @@ func (s *interactiveState) buildAllTools() []tool.BaseTool {
 		tools.NewTeamListTool(s.teamManager),
 		tools.NewTeamDeleteTool(s.teamManager),
 	}
+	all = append(all, s.env.Subagents.TaskTools(false)...)
 	// Image generation always executes in the local JCode engine and stores a
 	// managed local artifact, even while the coding executor targets SSH.
 	if imageGenerationEnabled(s.cfg, false, true) {
@@ -237,6 +238,7 @@ func (s *interactiveState) buildPlanTools() []tool.BaseTool {
 		s.env.NewAutomationListTool(),
 		tools.NewAskUserTool(s.askUserDeps),
 	}
+	plan = append(plan, s.env.Subagents.TaskTools(true)...)
 	plan = append(plan, s.env.NewBrowserPlanTools()...)
 	return append(plan, s.env.NewComputerPlanTools()...)
 }
@@ -287,32 +289,24 @@ func (s *interactiveState) refreshTopLevelPromptAndTools(envLabel string, envInf
 	s.toolList = s.buildTopLevelTools()
 }
 
-func (s *interactiveState) subagentNotifier(name, agentType string, done bool, result string, err error) {
+func (s *interactiveState) onTaskActivity(ev tools.SubagentActivity) {
 	if s.p == nil {
 		return
 	}
-	if !done {
-		s.p.Send(tui.SubagentStartMsg{Name: name, Type: agentType})
-	} else {
-		s.p.Send(tui.SubagentDoneMsg{Name: name, Result: result, Err: err})
-	}
-}
-
-func (s *interactiveState) subagentProgress(agentName, event, toolName, detail string) {
-	if s.p == nil {
-		return
-	}
-	s.p.Send(tui.SubagentProgressMsg{
-		AgentName: agentName,
-		Event:     event,
-		ToolName:  toolName,
-		Detail:    detail,
-	})
-}
-
-func (s *interactiveState) subagentTokenFn(agentName string, totalTokens int64) {
-	if s.p != nil {
-		s.p.Send(tui.SubagentTokenUpdateMsg{Name: agentName, TotalTokens: totalTokens})
+	t := ev.Task
+	switch ev.Event {
+	case "start":
+		s.p.Send(tui.SubagentStartMsg{TaskID: t.ID, Name: t.Name, Type: t.AgentType})
+	case "done":
+		var err error
+		if t.Error != "" {
+			err = fmt.Errorf("%s", t.Error)
+		}
+		s.p.Send(tui.SubagentDoneMsg{TaskID: t.ID, Name: t.Name, Err: err})
+	case "tokens":
+		s.p.Send(tui.SubagentTokenUpdateMsg{TaskID: t.ID, Name: t.Name, TotalTokens: t.Tokens})
+	case "tool_call", "tool_result":
+		s.p.Send(tui.SubagentProgressMsg{TaskID: t.ID, AgentName: t.Name, Event: ev.Event, ToolName: ev.ToolName, Detail: ev.Detail})
 	}
 }
 
@@ -377,6 +371,7 @@ func (s *interactiveState) createAgentWithModeCatalog(
 		reminderSnapshot = prompts.SerializeEnvInfo(s.platform, s.pwd, "local", s.envInfo)
 	}
 	reminderMw := agent.NewReminderMiddleware(agent.ReminderConfig{
+		TaskManager:  s.env.Subagents,
 		TodoStore:    s.env.TodoStore,
 		GoalStore:    s.env.GoalStore,
 		PlanStore:    s.planStore,
@@ -483,6 +478,21 @@ func (s *interactiveState) providerMCPToolsFor() ([]tool.BaseTool, error) {
 	)
 }
 
+func (s *interactiveState) setRunCancel(cancel context.CancelFunc) {
+	s.cancelMu.Lock()
+	s.cancelFunc = cancel
+	s.cancelMu.Unlock()
+}
+
+func (s *interactiveState) cancelRun() {
+	s.cancelMu.Lock()
+	cancel := s.cancelFunc
+	s.cancelMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
 func (s *interactiveState) failClosedAgentRebuild(scope string, err error) {
 	s.ag = nil
 	config.Logger().Printf("[%s] fail-closed agent rebuild: %v", scope, err)
@@ -490,9 +500,7 @@ func (s *interactiveState) failClosedAgentRebuild(scope string, err error) {
 		return
 	}
 	s.p.Send(tui.AgentDoneMsg{Err: fmt.Errorf("%s safely: %w", scope, err)})
-	if s.cancelFunc != nil {
-		s.cancelFunc()
-	}
+	s.cancelRun()
 	s.p.Quit()
 }
 
@@ -523,9 +531,7 @@ func (s *interactiveState) reloadMCP() {
 			} else {
 				config.Logger().Printf("[mcp] reload: fail-closed agent rebuild failed: %v", rebuildErr)
 				s.p.Send(tui.AgentDoneMsg{Err: fmt.Errorf("reload MCP tools safely: %w", rebuildErr)})
-				if s.cancelFunc != nil {
-					s.cancelFunc()
-				}
+				s.cancelRun()
 				s.p.Quit()
 			}
 		}
@@ -554,9 +560,7 @@ func (s *interactiveState) reloadMCP() {
 		} else {
 			config.Logger().Printf("[mcp] reload: agent rebuild failed: %v", err)
 			s.p.Send(tui.AgentDoneMsg{Err: fmt.Errorf("reload MCP tools safely: %w", err)})
-			if s.cancelFunc != nil {
-				s.cancelFunc()
-			}
+			s.cancelRun()
 			s.p.Quit()
 		}
 	}
@@ -651,6 +655,9 @@ func (s *interactiveState) persistAndPublishTUISessionMode(
 		return fmt.Errorf("persist mode %s: %w", target.String(), err)
 	}
 
+	if s.env != nil {
+		s.env.Subagents.SetPlanMode(target.IsPlan())
+	}
 	s.approvalState.SetSessionMode(target)
 	s.agentMode = prepared.agentMode
 	s.systemPrompt = prepared.systemPrompt
@@ -663,6 +670,9 @@ func (s *interactiveState) persistAndPublishTUISessionMode(
 }
 
 func (s *interactiveState) applyModeSwitch(newMode tui.AgentMode) {
+	if s.env != nil {
+		s.env.Subagents.SetPlanMode(newMode == tui.ModePlanning)
+	}
 	s.agentMode = newMode
 	config.Logger().Printf("[plan] mode switch to %d (0=normal, 1=plan)", newMode)
 
@@ -741,7 +751,7 @@ func (s *interactiveState) handlePrompt(userPrompt string) {
 	// Create a per-run cancellable context so cancelling one run
 	// does not prevent future runs.
 	runCtx, runCancel := context.WithCancel(s.ctx)
-	s.cancelFunc = runCancel
+	s.setRunCancel(runCancel)
 	s.runCtx = runCtx
 	defer func() {
 		runCancel()
@@ -907,12 +917,17 @@ func (s *interactiveState) handleResume(uuid string) {
 		s.p.Send(tui.AgentDoneMsg{Err: fmt.Errorf("load session: %w", loadErr)})
 		return
 	}
+	if err := s.env.Subagents.Reset(); err != nil {
+		s.p.Send(tui.AgentDoneMsg{Err: err})
+		return
+	}
 	st := session.ReconstructState(entries)
 	s.history = session.PruneOldToolOutputs(st.History, 2)
 	// Authorization restore is intentionally independent from the tolerant
 	// conversational replay above. A malformed line could be a newer Approval
 	// revoke, so the strict reader fails closed instead of reviving Full access.
 	restoredMode := restoredSessionMode(uuid, "tui-resume")
+	s.env.Subagents.SetPlanMode(restoredMode.IsPlan())
 	s.approvalState.SetSessionMode(restoredMode)
 	s.agentMode = tui.ModeNormal
 	s.rec.SetUUID(uuid)
@@ -985,9 +1000,7 @@ func (s *interactiveState) handleResume(uuid string) {
 	} else {
 		config.Logger().Printf("[session] fail-closed agent rebuild after session switch: %v", agentErr)
 		s.p.Send(tui.AgentDoneMsg{Err: fmt.Errorf("resume session safely: %w", agentErr)})
-		if s.cancelFunc != nil {
-			s.cancelFunc()
-		}
+		s.cancelRun()
 		s.p.Quit()
 	}
 }
@@ -1145,6 +1158,7 @@ func (s *interactiveState) handleSSH(connMsg interface{}) {
 func (s *interactiveState) runEventLoop(initialHistory []adk.Message, initialResumeUUID string,
 	initialResumeEntries []tui.SessionEntry, hasPrompt bool, prompt string, mcpStatuses []tui.MCPStatusItem) {
 	defer func() {
+		s.env.Subagents.Shutdown()
 		if s.rec != nil {
 			s.rec.Close()
 		}
@@ -1197,7 +1211,7 @@ func (s *interactiveState) runEventLoop(initialHistory []adk.Message, initialRes
 			s.rec.RecordUser(prompt)
 		}
 		runCtx, runCancel := context.WithCancel(s.ctx)
-		s.cancelFunc = runCancel
+		s.setRunCancel(runCancel)
 		s.runCtx = runCtx
 		s.agentRunning.Store(true)
 		s.history = append(s.history, schema.UserMessage(prompt))
@@ -1225,9 +1239,10 @@ func (s *interactiveState) runEventLoop(initialHistory []adk.Message, initialRes
 	// so the cancel channel must be consumed independently.
 	go func() {
 		for range cancelAgentCh {
-			if s.cancelFunc != nil {
-				config.Logger().Printf("[interactive] cancelling agent job via Ctrl+C")
-				s.cancelFunc()
+			config.Logger().Printf("[interactive] cancelling agent job via Ctrl+C")
+			s.cancelRun()
+			if s.env.Subagents != nil {
+				s.env.Subagents.StopAll()
 			}
 		}
 	}()
@@ -1540,6 +1555,7 @@ func RunInteractive(prompt, resumeUUID, agentName string, unsafe bool) error {
 		activeModel:          modelName,
 		hookDisp:             hookDisp,
 	}
+	env.Subagents = tools.NewSessionTasks(cfg.Subagent, st.onTaskActivity)
 	if err := st.setTopLevelAgent(selectedAgentName); err != nil {
 		return err
 	}
@@ -1626,6 +1642,7 @@ func RunInteractive(prompt, resumeUUID, agentName string, unsafe bool) error {
 		AgentRoles:        teamAgentRoles,
 	})
 	st.teamManager = teamManager
+	env.Subagents.SetActivitySources(bgManager, teamManager)
 	st.toolList = st.buildTopLevelTools()
 
 	// Resolve a fresh task's startup mode from CLI/config. A resumed task then
@@ -1654,6 +1671,7 @@ func RunInteractive(prompt, resumeUUID, agentName string, unsafe bool) error {
 	})
 	approvalState.SetComputerTargetsFunc(env.ComputerActTargets)
 	st.approvalState = approvalState
+	env.Subagents.SetPlanMode(startupMode.IsPlan())
 
 	// Provide the config/platform needed to lazily build the LLM reviewer when
 	// the session enters Auto mode. The transcript provider reads st.history,
