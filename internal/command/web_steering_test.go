@@ -15,7 +15,7 @@ import (
 
 func TestWebSteeringKeepsFreshToolBatch(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	handlers := webContextHandlers(t.Context(), nil, &model.TokenUsage{}, 65536, 0.75, "", t.TempDir(), true)
+	handlers := webContextHandlers(t.Context(), nil, &model.TokenUsage{}, 65536, 0.75, t.TempDir(), true)
 	last := len(handlers) - 1
 	if last < 1 || reflect.TypeOf(handlers[last]) != reflect.TypeOf(runner.NewSteeringMiddleware()) {
 		t.Fatal("steering must run after the tool budget")

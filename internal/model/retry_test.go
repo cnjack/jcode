@@ -63,10 +63,10 @@ func TestClassifyError_ContextOverflow400(t *testing.T) {
 	}
 }
 
-func TestClassifyError_ContextOverflow413(t *testing.T) {
+func TestClassifyError_RequestSize413(t *testing.T) {
 	err := &openai.APIError{HTTPStatusCode: 413, Message: "payload too large"}
-	if cat := ClassifyError(err); cat != ErrCategoryContextOverflow {
-		t.Errorf("413: got %v, want ContextOverflow", cat)
+	if cat := ClassifyError(err); cat != ErrCategoryRequestSize {
+		t.Errorf("413: got %v, want RequestSize", cat)
 	}
 }
 

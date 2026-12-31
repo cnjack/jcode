@@ -1041,6 +1041,15 @@ export default {
   },
 
   contextCapacity: {
+    checkpoint: '摘要覆盖至轮次',
+    retained: '保留原文的轮次',
+    source: '查看原始输入',
+    pending: '未完成事项',
+    smaller: '目标模型的上下文窗口更小',
+    fixed: '当前指令和工具占用',
+    insufficient: '仅指令和工具就可能超限。请减少工具或选择更大的窗口。',
+    available: '可供输入',
+    switchModel: '切换模型',
     title: '上下文容量',
     messages: '消息',
     systemTools: '系统工具',

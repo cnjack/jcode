@@ -35,6 +35,7 @@ import {
   HandRaisedIcon,
   ShieldExclamationIcon,
   ClipboardDocumentListIcon,
+  DocumentMagnifyingGlassIcon,
   ViewfinderCircleIcon,
   PlusIcon,
   PaperClipIcon,
@@ -360,6 +361,9 @@ export function ChatInput({
   const [showAgentPicker, setShowAgentPicker] = useState(false)
   const [showAddMenu, setShowAddMenu] = useState(false)
   const [showManageModels, setShowManageModels] = useState(false)
+  const [smallerWindow, setSmallerWindow] = useState<{
+    provider: string; model: string; current: number; target: number; usable?: number; fixed?: number
+  } | null>(null)
   const [showContextPopup, setShowContextPopup] = useState(false)
   const [taskStats, setTaskStats] = useState<TaskStats | null>(null)
   const [taskStatsLoading, setTaskStatsLoading] = useState(false)
@@ -511,13 +515,24 @@ export function ChatInput({
     : 0
   const ctxRingOffset = ctxRingCirc * (1 - tokenPct / 100)
   const ctxRingColor = tokenPct >= 90 ? 'var(--color-destructive)' : 'var(--color-primary)'
-  const showTokenCount = hasMessages && !!tokenSnapshot && tokenSnapshot.total_tokens > 0
+  const showContext = hasMessages && !!currentSessionId
+  const currentWindow = providers.find(p => p.id === providerName)?.models.find(m => m.id === modelName)?.context_limit
+  const hasUsage = !!tokenSnapshot && tokenSnapshot.total_tokens > 0
+
+  useEffect(() => {
+    setSmallerWindow(null)
+    setShowContextPopup(false)
+    setTaskStats(null)
+    setTaskStatsLoading(false)
+  }, [currentSessionId, providerName, modelName])
 
   async function toggleContextPopup() {
     setShowContextPopup((v) => !v)
     if (!showContextPopup && currentSessionId) {
       setTaskStatsLoading(true)
+      const generation = composerGenerationRef.current
       const stats = await host.fetchTaskStats(currentSessionId)
+      if (generation !== composerGenerationRef.current) return
       setTaskStats(stats)
       setTaskStatsLoading(false)
     }
@@ -691,6 +706,20 @@ export function ChatInput({
     setShowModelPicker(false)
     setShowEffortPicker(false)
     setModelFilter('')
+    const target = providers.find(p => p.id === provider)?.models.find(m => m.id === model)
+    const current = currentWindow || tokenSnapshot?.model_context_limit
+    if (hasMessages && current && target?.context_limit && target.context_limit < current) {
+      const selection = { provider, model, current, target: target.context_limit, usable: target.usable_input }
+      setSmallerWindow(selection)
+      const stats = await host.fetchTaskStats(currentSessionId).catch(() => null)
+      if (stats?.context) {
+        const context = stats.context
+        const fixed = context.system_prompt_tokens + context.system_tools_tokens + context.mcp_tools_tokens + context.skills_tokens
+        setSmallerWindow(active => active === selection ? { ...selection, fixed } : active)
+      }
+      return
+    }
+    setSmallerWindow(null)
     // The host persists + updates its store; failures are reconciled by the
     // next status poll.
     await host.selectModel(provider, model)
@@ -1200,6 +1229,30 @@ export function ChatInput({
             disabled={!canSend} onClick={() => void send(true)}>{host.delivery.saveDraftLabel}</button>
         </div>
       )}
+      {smallerWindow && (
+        <div role="alert" className="mb-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-muted)] p-2 text-xs text-[var(--color-foreground)]">
+          <div className="font-medium">{strings.contextSmaller} · {smallerWindow.model}</div>
+          <div className="mt-1 font-mono text-[var(--color-muted-foreground)]">
+            {smallerWindow.current.toLocaleString()} → {smallerWindow.target.toLocaleString()}
+            {smallerWindow.usable && <> · {strings.contextAvailable} {smallerWindow.usable.toLocaleString()}</>}
+          </div>
+          {smallerWindow.fixed !== undefined && (
+            <div className="mt-1">
+              {strings.contextFixed} ≈ {smallerWindow.fixed.toLocaleString()}
+              {smallerWindow.usable && smallerWindow.fixed >= smallerWindow.usable && (
+                <div className="text-[var(--color-destructive)]">{strings.contextInsufficient}</div>
+              )}
+            </div>
+          )}
+          <div className="mt-1 flex gap-3">
+            <button type="button" className="py-1 text-[var(--color-primary)]" onClick={() => {
+              setSmallerWindow(null)
+              void host.selectModel(smallerWindow.provider, smallerWindow.model)
+            }}>{strings.contextSwitchModel}</button>
+            <button type="button" className="py-1" onClick={() => setSmallerWindow(null)}>{strings.commonCancel}</button>
+          </div>
+        </div>
+      )}
       {/* Type-ahead queue */}
       {queued.length > 0 && (
         <div className="mx-auto mb-1.5 flex flex-col gap-1" style={{ padding: '0 8px 6px' }}>
@@ -1521,14 +1574,17 @@ export function ChatInput({
             {/* Toolbar-right: token ring, model picker, effort picker, stop/send */}
             <div className="jcode-product-composer-toolbar-right flex min-w-0 items-center gap-2">
               {/* Context-fill ring */}
-              {showTokenCount && (
+              {showContext && (
                 <div className="relative">
                   <button
                     type="button"
                     title={strings.contextTitle}
+                    aria-label={strings.contextTitle}
+                    aria-expanded={showContextPopup}
                     onClick={(e) => { e.stopPropagation(); void toggleContextPopup() }}
                     className="inline-flex items-center gap-[5px] rounded-[var(--radius-sm)] border-none bg-transparent px-[5px] py-0.5 font-mono text-[10px] text-[var(--color-muted-foreground)] transition-colors hover:bg-[var(--color-secondary)] hover:text-[var(--color-foreground)]"
                   >
+                    {!hasUsage ? <DocumentMagnifyingGlassIcon className="h-4 w-4" /> : <>
                     <svg width="17" height="17" viewBox="0 0 16 16" aria-hidden="true">
                       <circle
                         cx="8"
@@ -1553,19 +1609,20 @@ export function ChatInput({
                       />
                     </svg>
                     <span className="jcode-product-composer-context-label tabular-nums">{tokenPct}%</span>
+                    </>}
                   </button>
-                  {showContextPopup && tokenSnapshot && (
+                  {showContextPopup && (
                     <ContextCapacityPopup
                       strings={strings}
                       loading={taskStatsLoading}
                       stats={taskStats}
-                      total={tokenSnapshot.total_tokens}
-                      limit={tokenSnapshot.model_context_limit}
-                      prompt={tokenSnapshot.prompt_tokens}
-                      completion={tokenSnapshot.completion_tokens}
-                      cached={tokenSnapshot.cached_tokens}
-                      cacheWrite={tokenSnapshot.cache_write_tokens}
-                      reasoning={tokenSnapshot.reasoning_tokens}
+                      total={tokenSnapshot?.total_tokens || 0}
+                      limit={tokenSnapshot?.model_context_limit || currentWindow || 0}
+                      prompt={tokenSnapshot?.prompt_tokens || 0}
+                      completion={tokenSnapshot?.completion_tokens || 0}
+                      cached={tokenSnapshot?.cached_tokens}
+                      cacheWrite={tokenSnapshot?.cache_write_tokens}
+                      reasoning={tokenSnapshot?.reasoning_tokens}
                     />
                   )}
                 </div>
@@ -1964,6 +2021,9 @@ function ContextCapacityPopup({
   cacheWrite?: number
   reasoning?: number
 }) {
+  const popup = useViewportPopup(true)
+  const [source, setSource] = useState(1)
+  const checkpoint = stats?.checkpoint
   const context = stats?.context
   const effectiveLimit = context?.context_limit || limit
   const rows = context
@@ -1985,16 +2045,16 @@ function ContextCapacityPopup({
   const percent = effectiveLimit > 0 ? Math.min(100, Math.round((total / effectiveLimit) * 100)) : 0
 
   return (
-    <div className="absolute bottom-full right-0 z-[var(--z-dropdown)] mb-2 w-[280px] rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3 shadow-[var(--shadow-lg)]">
+    <div ref={popup.ref} style={popup.style} className="absolute bottom-full right-0 z-[var(--z-dropdown)] mb-2 max-h-[60vh] w-[280px] max-w-[90vw] overflow-y-auto rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3 shadow-[var(--shadow-lg)]">
       <div className="mb-2 flex items-center justify-between gap-2">
         <div>
           <div className="text-[12px] font-semibold text-[var(--color-foreground)]">{strings.contextTitle}</div>
           <div className="mt-0.5 font-mono text-[10.5px] text-[var(--color-muted-foreground)]">
-            {strings.commonTokens(`${formatCompact(total)} / ${effectiveLimit > 0 ? formatCompact(effectiveLimit) : '-'}`)}
+            {strings.commonTokens(`${total ? formatCompact(total) : "—"} / ${effectiveLimit > 0 ? formatCompact(effectiveLimit) : '-'}`)}
           </div>
         </div>
         <span className={`font-mono text-[13px] font-semibold ${percent >= 90 ? 'text-[var(--color-destructive)]' : 'text-[var(--color-primary)]'}`}>
-          {percent}%
+          {total ? percent + "%" : "—"}
         </span>
       </div>
       <div className="mb-2 h-1.5 overflow-hidden rounded-full bg-[var(--color-muted)]">
@@ -2015,6 +2075,31 @@ function ContextCapacityPopup({
               </div>
             </div>
           ))}
+        </div>
+      )}
+      {!loading && checkpoint && (
+        <div className="mt-2 space-y-1 border-t border-[var(--color-border)] pt-2 text-[11px] text-[var(--color-foreground)]">
+          <div>{strings.contextCheckpoint} {checkpoint.through}</div>
+          <div className="font-mono text-[var(--color-muted-foreground)]">
+            {strings.commonTokens(checkpoint.before.toLocaleString() + ' → ' + checkpoint.after.toLocaleString())}
+          </div>
+          <div>{strings.contextRetained} · {checkpoint.preserved.join(', ')}</div>
+          {!!checkpoint.pending?.length && (
+            <details><summary className="cursor-pointer">{strings.contextPending} ({checkpoint.pending.length})</summary>
+              <ul>{checkpoint.pending.map((task, i) => <li key={i}>{task}</li>)}</ul>
+            </details>
+          )}
+          {!!checkpoint.inputs?.length && (
+            <details>
+              <summary className="cursor-pointer text-[var(--color-primary)]">{strings.contextSource}</summary>
+              <select aria-label={strings.contextSource} value={source} onChange={event => setSource(Number(event.target.value))}
+                className="my-1 w-full rounded-[var(--radius-sm)] bg-[var(--color-muted)] p-1">
+                {checkpoint.inputs.slice(0, checkpoint.through).map((text, i) =>
+                  <option value={i + 1} key={i}>{i + 1} · {Array.from(text.slice(0, 100)).slice(0, 28).join('')}</option>)}
+              </select>
+              <div className="max-h-36 overflow-auto whitespace-pre-wrap break-words">{checkpoint.inputs[source - 1]}</div>
+            </details>
+          )}
         </div>
       )}
       {stats?.cache_supported && (

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cnjack/jcode/internal/model"
@@ -210,5 +211,43 @@ func TestTaskStatsHistorical(t *testing.T) {
 	// cached/prompt = 1000/1500 ≈ 0.6667
 	if resp.CacheHitRate < 0.66 || resp.CacheHitRate > 0.67 {
 		t.Errorf("cache_hit_rate = %v, want ~0.6667", resp.CacheHitRate)
+	}
+}
+
+func TestTaskStatsIncludesOnlyValidatedCheckpointMetadataOnDemand(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	seedIndex(t, map[string][]session.SessionMeta{})
+	rec, _ := session.NewRecorder(t.TempDir(), "p", "test")
+	defer rec.Close()
+	for _, text := range []string{"secret instructions", "middle", "other", "recent", "next"} {
+		rec.RecordUser(text)
+		rec.RecordAssistant("private result")
+	}
+	entries, err := session.LoadSession(rec.UUID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := session.HistoryCheckpoint{Version: 1, Users: 5, Covered: 3, Preserved: []int{0}, Before: 5000, After: 1000, Source: session.CheckpointSource(session.ReconstructState(entries).History)}
+	if err := rec.RecordCheckpoint(cp, "confidential summary", 6, 4); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{Engine: &Engine{recorder: rec, tokenUsage: &model.TokenUsage{}}}
+	for _, query := range []string{"", "?checkpoint=1"} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodGet, "/api/tasks/"+rec.UUID()+"/stats"+query, nil)
+		r.SetPathValue("id", rec.UUID())
+		s.handleTaskStats(w, r)
+		var data struct{ Checkpoint *session.CheckpointView }
+		if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil {
+			t.Fatal(err)
+		}
+		if (query == "") != (data.Checkpoint == nil) || (data.Checkpoint != nil && data.Checkpoint.Through != 3) {
+			t.Fatal("wrong checkpoint projection")
+		}
+		for _, secret := range []string{"secret instructions", "confidential summary", "private result", cp.Source} {
+			if strings.Contains(w.Body.String(), secret) {
+				t.Fatal("source leaked in task stats")
+			}
+		}
 	}
 }

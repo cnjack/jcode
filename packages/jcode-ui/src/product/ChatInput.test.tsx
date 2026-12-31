@@ -862,3 +862,45 @@ describe('delivery snapshots', () => {
     expect(container.querySelector('.jcode-attachment-list')?.getAttribute('data-count')).toBe('1')
   })
 })
+
+describe('context history', () => {
+  it('keeps the current model until a smaller window is explicitly confirmed', () => {
+    const host = makeHost({ hasMessages: true, providers: [...PROVIDERS, {
+      id: 'local', name: 'Local', models: [{ id: 'tiny', name: 'Tiny', enabled: true, tool_call: true, context_limit: 8192, usable_input: 6144 }],
+    }] })
+    renderComposer(host)
+    const choose = () => {
+      fireEvent.click(screen.getByText('GPT-4o'))
+      fireEvent.click(screen.getByText('Tiny'))
+    }
+    choose()
+    expect(screen.getByRole('alert').textContent).toContain((6144).toLocaleString())
+    expect(host.selectModel).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText('Cancel'))
+    expect(host.selectModel).not.toHaveBeenCalled()
+    choose()
+    fireEvent.click(screen.getByText('Switch model'))
+    expect(host.selectModel).toHaveBeenCalledWith('local', 'tiny')
+    expect(host.selectModel).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows only covered inputs and current pending tasks in the context popup', async () => {
+    const snapshot = { total_tokens: 5000, prompt_tokens: 4800, completion_tokens: 200, model_context_limit: 65536 }
+    const runtime = createMockRuntime({ state: { tokenSnapshot: snapshot } })
+    const host = makeHost({ hasMessages: true, fetchTaskStats: async () => ({
+      uuid: 's1', is_active: true, cache_hit_rate: 0, cache_supported: false,
+      tokens: { ...snapshot, cached_tokens: 0, reasoning_tokens: 0, calls: 2 },
+      checkpoint: { through: 2, before: 32000, after: 3840, preserved: [1,2],
+        inputs: ['Only docs', '更正，保留文档', 'not covered'], pending: ['Audit CSV'] },
+    }) })
+    renderComposer(host, runtime)
+    fireEvent.click(screen.getByTitle('Context capacity'))
+    fireEvent.click(await screen.findByText('View original input'))
+    const input = screen.getByLabelText('View original input') as HTMLSelectElement
+    expect(input.options).toHaveLength(2)
+    expect(screen.getByText('Only docs')).toBeTruthy()
+    fireEvent.change(input, { target: { value: '2' } })
+    expect(screen.getByText('更正，保留文档')).toBeTruthy()
+    expect(screen.getByText('Audit CSV')).toBeTruthy()
+  })
+})

@@ -954,6 +954,15 @@ export default {
   },
 
   contextCapacity: {
+    checkpoint: '要約済みのターン',
+    retained: '原文を保持したターン',
+    source: '元の入力を表示',
+    pending: '未完了の項目',
+    smaller: '切り替え先のコンテキストは小さくなります',
+    fixed: '現在の指示とツール',
+    insufficient: '指示とツールだけで上限を超える可能性があります。ツールを減らすか、より大きなウィンドウを選択してください。',
+    available: '入力に使用可能',
+    switchModel: 'モデルを切り替える',
     title: 'コンテキスト容量',
     messages: 'メッセージ',
     systemTools: 'システムツール',

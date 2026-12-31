@@ -35,9 +35,19 @@ import (
 // prompts are deliberately excluded from Messages, matching the session
 // transcript reconstructed after a restart.
 type RunResult struct {
-	Response string
-	Messages []adk.Message
-	Err      error
+	// Checkpoint replaces the input prefix only after a successful commit.
+	Checkpoint []adk.Message
+	Response   string
+	Messages   []adk.Message
+	Err        error
+}
+
+// AppendTo synchronizes the exact state used by the model with each transport.
+func (r RunResult) AppendTo(history []adk.Message) []adk.Message {
+	if r.Checkpoint != nil {
+		history = r.Checkpoint
+	}
+	return append(history, r.Messages...)
 }
 
 // Run executes the agent for a single turn, wrapping the response with a
@@ -135,7 +145,12 @@ func Run(
 	// Continuations need the exact structured output of the previous lap, but
 	// must not mutate the caller's backing slice while assembling that context.
 	runMessages := append([]adk.Message(nil), messages...)
+	ctx, view := internalagent.WithTurnHistory(ctx, runMessages, rec)
 	lap, done := runInner(ctx, ag, runMessages, h, rec)
+	result.Checkpoint = view.Replacement(true)
+	if result.Checkpoint != nil {
+		runMessages = append([]adk.Message(nil), result.Checkpoint...)
+	}
 	result.Response = lap.Response
 	result.Messages = append(result.Messages, lap.Messages...)
 	result.Err = lap.Err

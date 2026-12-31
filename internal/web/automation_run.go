@@ -77,6 +77,8 @@ func automationTerminalError(err error) error {
 		return errors.New("model quota exhausted; check the selected provider's plan")
 	case model.ErrCategoryRateLimit:
 		return errors.New("model rate limit reached; try again later")
+	case model.ErrCategoryRequestSize:
+		return errors.New("request body too large, reduce attachment sizes")
 	case model.ErrCategoryContextOverflow:
 		return errors.New("context is too long; shorten the prompt or conversation")
 	default:

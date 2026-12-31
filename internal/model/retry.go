@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -44,6 +45,8 @@ const (
 	ErrCategoryQuota
 	// ErrCategoryFatal — 400 bad request, unknown; do not retry.
 	ErrCategoryFatal
+	// ErrCategoryRequestSize indicates a gateway body limit independent of model tokens.
+	ErrCategoryRequestSize
 )
 
 func (c APIErrorCategory) String() string {
@@ -52,6 +55,8 @@ func (c APIErrorCategory) String() string {
 		return "transient"
 	case ErrCategoryRateLimit:
 		return "rate_limit"
+	case ErrCategoryRequestSize:
+		return "request_size"
 	case ErrCategoryContextOverflow:
 		return "context_overflow"
 	case ErrCategoryAuth:
@@ -68,7 +73,9 @@ func (c APIErrorCategory) String() string {
 // contextOverflowPatterns matches error messages from various LLM providers
 // that indicate the input exceeded the model's context window.
 // Sourced from Claude-Code & OpenCode's 40+ patterns.
+var bodyTooLarge = regexp.MustCompile(`(?i)(payload|request body|content)[^\n]{0,60}too large|413 (request entity|content|payload)`)
 var contextOverflowPatterns = []*regexp.Regexp{
+	regexp.MustCompile("(?i)exceeds? the model context limit"),
 	// OpenAI-compatible
 	regexp.MustCompile(`(?i)context.length.exceeded`),
 	regexp.MustCompile(`(?i)maximum context length`),
@@ -176,6 +183,9 @@ func ClassifyError(err error) APIErrorCategory {
 		return ErrCategoryTransient
 	}
 
+	if bodyTooLarge.MatchString(msg) {
+		return ErrCategoryRequestSize
+	}
 	for _, re := range contextOverflowPatterns {
 		if re.MatchString(msg) {
 			return ErrCategoryContextOverflow
@@ -226,9 +236,12 @@ func classifyByStatus(status int, msg string) APIErrorCategory {
 	case status >= 500 && status < 600:
 		return ErrCategoryTransient
 	case status == 413:
-		return ErrCategoryContextOverflow
+		return ErrCategoryRequestSize
 	case status == 400:
 		// 400 may contain context overflow info.
+		if bodyTooLarge.MatchString(msg) {
+			return ErrCategoryRequestSize
+		}
 		for _, re := range contextOverflowPatterns {
 			if re.MatchString(msg) {
 				return ErrCategoryContextOverflow
@@ -578,55 +591,59 @@ func asNetErr(err error, target *net.Error) bool {
 
 // ContextOverflowInfo holds parsed token counts from an overflow error.
 type ContextOverflowInfo struct {
-	ActualTokens int
-	LimitTokens  int
-	TokenGap     int // ActualTokens - LimitTokens
+	ActualTokens   int // input alone
+	ReservedTokens int
+	LimitTokens    int
+	TokenGap       int
 }
 
-var overflowTokenPattern = regexp.MustCompile(
-	`(\d+)\s*(?:\+\s*\d+\s*)?>(?:\s*=)?\s*(\d+)`,
-)
+var overflowTokenPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)input tokens\s*\(([0-9,]+)\)\s*plus\s*max_tokens\s*\(([0-9,]+)\).*?context limit\s*([0-9,]+)`),
+	regexp.MustCompile(`(?i)([0-9,]+)\s*(?:\+\s*([0-9,]+)\s*)?(?:tokens?\s*)?>=?\s*([0-9,]+)`),
+}
 
-var promptTooLongPattern = regexp.MustCompile(
-	`(?i)(?:prompt is too long|too long)[^0-9]*(\d+)\s*tokens?\s*>\s*(\d+)`,
-)
-
-// ParseContextOverflow extracts token counts from a context overflow error.
-// Returns nil if the error is not a context overflow or counts cannot be parsed.
+// ParseContextOverflow keeps input and output reservation separate. A
+// positive sum gap can be caused solely by the requested output budget.
 func ParseContextOverflow(err error) *ContextOverflowInfo {
 	if err == nil {
 		return nil
 	}
-	msg := err.Error()
-
-	// Try "prompt is too long: 137500 tokens > 135000"
-	if m := promptTooLongPattern.FindStringSubmatch(msg); len(m) > 2 {
-		actual, _ := strconv.Atoi(m[1])
-		limit, _ := strconv.Atoi(m[2])
-		if actual > 0 && limit > 0 {
-			return &ContextOverflowInfo{
-				ActualTokens: actual,
-				LimitTokens:  limit,
-				TokenGap:     actual - limit,
-			}
+	parse := func(v string) int {
+		n, e := strconv.Atoi(strings.ReplaceAll(v, ",", ""))
+		if e != nil {
+			return 0
 		}
+		return n
 	}
-
-	// Try "input length and max_tokens exceed context limit: 188059 + 20000 > 200000"
-	if m := overflowTokenPattern.FindStringSubmatch(msg); len(m) > 2 {
-		actual, _ := strconv.Atoi(m[1])
-		limit, _ := strconv.Atoi(m[2])
-		if actual > 0 && limit > 0 {
-			return &ContextOverflowInfo{
-				ActualTokens: actual,
-				LimitTokens:  limit,
-				TokenGap:     actual - limit,
-			}
+	for _, re := range overflowTokenPatterns {
+		m := re.FindStringSubmatch(err.Error())
+		if len(m) != 4 {
+			continue
 		}
+		input, reserve, limit := parse(m[1]), parse(m[2]), parse(m[3])
+		if input <= 0 || limit <= 0 || input > int(^uint(0)>>1)-reserve || input+reserve <= limit {
+			continue
+		}
+		return &ContextOverflowInfo{ActualTokens: input, ReservedTokens: reserve, LimitTokens: limit, TokenGap: input + reserve - limit}
 	}
-
 	return nil
 }
+
+func contextOverflowHelp(info *ContextOverflowInfo) string {
+	if info == nil {
+		return "The conversation is too long for this model. Shorten the input, run /compact in the terminal or choose a larger context window."
+	}
+	if info.ReservedTokens > 0 {
+		msg := fmt.Sprintf("Input uses %d tokens and output reserves %d. The window is %d tokens, exceeded by %d. ", info.ActualTokens, info.ReservedTokens, info.LimitTokens, info.TokenGap)
+		if info.ActualTokens < info.LimitTokens {
+			return msg + fmt.Sprintf("Lower the output limit to at most %d tokens or switch models.", info.LimitTokens-info.ActualTokens)
+		}
+		return msg + "Shorten the input or choose a larger window."
+	}
+	return fmt.Sprintf("The conversation is %d tokens, over this model's %d-token limit by %d. Shorten the input, use /compact in the terminal or switch to a larger window.", info.ActualTokens, info.LimitTokens, info.TokenGap)
+}
+
+const requestSizeHelp = "The gateway rejected the request body as too large. Reduce attachment sizes or the request body, then try again."
 
 // FormatAPIError produces a user-friendly progress message while retrying.
 // For the message shown when the turn actually ends, use FriendlyAPIError.
@@ -641,13 +658,11 @@ func FormatAPIError(err error, attempt, maxRetries int) string {
 		return fmt.Sprintf("Rate limited (attempt %d/%d). Retrying with backoff...", attempt, maxRetries)
 	case ErrCategoryTransient:
 		return fmt.Sprintf("Temporary API error (attempt %d/%d). Retrying...", attempt, maxRetries)
+	case ErrCategoryRequestSize:
+		return requestSizeHelp
 	case ErrCategoryContextOverflow:
-		info := ParseContextOverflow(err)
-		if info != nil {
-			return fmt.Sprintf("Context overflow: %d tokens exceeds limit of %d (by %d tokens). Compaction needed.",
-				info.ActualTokens, info.LimitTokens, info.TokenGap)
-		}
-		return "Context overflow: input too long for model. Compaction needed."
+		return "Context overflow. " + contextOverflowHelp(ParseContextOverflow(err))
+
 	case ErrCategoryAuth:
 		return "Authentication error. Please check your API key and provider configuration."
 	case ErrCategoryQuota:
@@ -656,6 +671,12 @@ func FormatAPIError(err error, attempt, maxRetries int) string {
 		return fmt.Sprintf("API error: %v", err)
 	}
 }
+
+// LocalContextError describes a local check before the provider is called.
+// Only locally constructed messages using estimates belong in this error.
+type LocalContextError struct{ Detail string }
+
+func (e *LocalContextError) Error() string { return e.Detail }
 
 // FriendlyAPIError renders the message a *user* sees when a turn dies on an API
 // error. provider and model may be empty.
@@ -675,6 +696,10 @@ func FormatAPIError(err error, attempt, maxRetries int) string {
 func FriendlyAPIError(err error, provider, model string) string {
 	if err == nil {
 		return ""
+	}
+	var local *LocalContextError
+	if errors.As(err, &local) {
+		return local.Error()
 	}
 	where := ""
 	switch {
@@ -715,14 +740,10 @@ func FriendlyAPIError(err error, provider, model string) string {
 		return fmt.Sprintf("The API key%s was rejected. Check the key in ~/.jcode/config.json "+
 			"(or the provider's env var), then try again.", where)
 
+	case ErrCategoryRequestSize:
+		return requestSizeHelp
 	case ErrCategoryContextOverflow:
-		if info := ParseContextOverflow(err); info != nil {
-			return fmt.Sprintf("The conversation is %d tokens, over this model's %d-token limit by %d. "+
-				"Run /compact to summarize the history, or switch to a model with a bigger window.",
-				info.ActualTokens, info.LimitTokens, info.TokenGap)
-		}
-		return "The conversation is too long for this model. Run /compact to summarize the history, " +
-			"or switch to a model with a bigger window."
+		return contextOverflowHelp(ParseContextOverflow(err))
 
 	case ErrCategoryTransient:
 		return fmt.Sprintf("Could not reach the model%s after several retries: %v\n"+

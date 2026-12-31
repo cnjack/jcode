@@ -1,104 +1,200 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/cloudwego/eino/adk"
+	einomodel "github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 
 	"github.com/cnjack/jcode/internal/session"
 )
 
-// TestSyncSummarization_ReplacesHistoryWithSummaryAndTail locks the behaviour
-// of the high-fidelity sync path (the only surviving auto-compaction path once
-// the lossy 500-char middleware is demoted to a fallback): the synced history
-// is [system summary] + verbatim tail, and the tail boundary never orphans a
-// tool result from its assistant tool-call message.
-func TestSyncSummarization_ReplacesHistoryWithSummaryAndTail(t *testing.T) {
-	cap := &SummarizationCapture{}
-	cap.Capture("the summary", 5)
+type checkpointModel struct {
+	errGenModel
+	result string
+	inputs [][]adk.Message
+	fail   bool
+	finish string
+}
 
-	history := []adk.Message{
-		schema.UserMessage("u1"),
-		&schema.Message{Role: schema.Assistant, Content: "a1"},
-		schema.UserMessage("u2"),
-		{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{ID: "tc1", Function: schema.FunctionCall{Name: "read"}}}},
-		schema.ToolMessage("result", "tc1", schema.WithToolName("read")),
-		&schema.Message{Role: schema.Assistant, Content: "a2"},
+func (m *checkpointModel) Generate(_ context.Context, input []*schema.Message, _ ...einomodel.Option) (*schema.Message, error) {
+	m.inputs = append(m.inputs, input)
+	if m.fail {
+		return nil, errors.New("offline")
 	}
+	msg := schema.AssistantMessage(m.result, nil)
+	msg.ResponseMeta = &schema.ResponseMeta{FinishReason: m.finish}
+	return msg, nil
+}
 
-	got := SyncSummarization(cap, history, nil)
-
-	// keepCount=2 → desired split at index 4, which is a tool result; the
-	// boundary walks back to index 3 so the assistant tool-call comes along.
-	if len(got) != 4 {
-		t.Fatalf("synced history length = %d, want 4 (summary + 3 tail)", len(got))
+func TestCheckpointTwoCyclesRestoreAndTruncate(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	rec, _ := session.NewRecorder(t.TempDir(), "fake", "test")
+	defer rec.Close()
+	cm := &checkpointModel{result: "Summary intentionally omits original constraints."}
+	var history []adk.Message
+	appendTurn := func(text string) {
+		history = append(history, schema.UserMessage(text), schema.AssistantMessage("ok", nil))
+		rec.RecordUser(text)
+		rec.RecordAssistant("ok")
 	}
-	if got[0].Role != schema.System || !strings.Contains(got[0].Content, "the summary") {
-		t.Errorf("got[0] = %v %q, want system message containing the summary", got[0].Role, got[0].Content)
+	appendTurn("Modify only the docs directory")
+	appendTurn("更正，禁止修改 README")
+	for i := range 2 {
+		for range 6 {
+			appendTurn(strings.Repeat("earlier engineering work ", 60))
+		}
+		appendTurn("recent")
+		const current = "keep the whole question"
+		rec.RecordUser(current)
+		history = append(history, schema.UserMessage(current))
+		ctx, view := WithTurnHistory(t.Context(), history, rec)
+		mw := NewCheckpointMiddleware(cm, 4096, .5, nil)
+		state := &adk.ChatModelAgentState{Messages: append([]adk.Message{schema.SystemMessage("original policy")}, history...)}
+		_, out, err := mw.BeforeModelRewriteState(ctx, state, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		history = view.Replacement(true)
+		if len(history) != 6 || out.Messages[0].Content != "original policy" || history[0].Role != schema.User || history[0].Content != "Modify only the docs directory" || history[1].Content != "更正，禁止修改 README" || history[2].Role != schema.Assistant || !strings.Contains(history[2].Content, cm.result) || history[5].Content != current {
+			t.Fatalf("bad checkpoint %d (%d messages)", i, len(history))
+		}
+		for _, m := range cm.inputs[i] {
+			if strings.Contains(m.Content, current) && i == 0 {
+				t.Fatal("sent current prompt to summary")
+			}
+		}
+		_, _, err = mw.BeforeModelRewriteState(ctx, state, nil)
+		if err != nil || len(cm.inputs) != i+1 {
+			t.Fatal("repeat summary in one turn")
+		}
+		entries, err := session.LoadSession(rec.UUID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		recovered := session.ReconstructState(entries).History
+		if len(recovered) != len(history) {
+			t.Fatalf("restore lengths %d != %d", len(recovered), len(history))
+		}
+		for j, m := range history {
+			if m.Content != recovered[j].Content || m.Role != recovered[j].Role {
+				t.Fatalf("replay divergence at %d", j)
+			}
+		}
+		history = append(history, schema.AssistantMessage("done", nil))
+		rec.RecordAssistant("done")
 	}
-	if got[1].Role != schema.Assistant || len(got[1].ToolCalls) != 1 {
-		t.Errorf("got[1] = %v (toolcalls=%d), want assistant with its tool call preserved", got[1].Role, len(got[1].ToolCalls))
+	if err := rec.TruncateAtUserMessage(3); err != nil {
+		t.Fatal(err)
 	}
-	if got[2].Role != schema.Tool {
-		t.Errorf("got[2].Role = %v, want tool", got[2].Role)
+	entries, err := session.LoadSession(rec.UUID())
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got[3].Role != schema.Assistant || got[3].Content != "a2" {
-		t.Errorf("got[3] = %v %q, want assistant %q", got[3].Role, got[3].Content, "a2")
-	}
-
-	// The capture must be drained: a second sync is a no-op.
-	again := SyncSummarization(cap, got, nil)
-	if len(again) != len(got) {
-		t.Errorf("second sync changed history: %d → %d messages", len(got), len(again))
+	if len(session.ReconstructState(entries).History) != 6 {
+		t.Fatal("stale checkpoint after rewind")
 	}
 }
 
-// TestSyncSummarization_RecordsKeptN verifies the compact event persisted to
-// the session file carries the number of tail messages kept verbatim, so a
-// later resume can re-attach the same tail instead of dropping it.
-func TestSyncSummarization_RecordsKeptN(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-
-	rec, err := session.NewRecorder("/proj/kept-n", "prov", "model")
-	if err != nil {
-		t.Fatalf("NewRecorder: %v", err)
+func TestCheckpointSafeTailAndNoProgress(t *testing.T) {
+	history := newTestState(14).Messages
+	history[2].Content = strings.Repeat("intermediate text ", 300)
+	history = append(history, &schema.Message{Role: schema.Assistant, ToolCalls: []schema.ToolCall{{ID: "tc", Function: schema.FunctionCall{Name: "read"}}}}, schema.ToolMessage("result", "tc"), schema.AssistantMessage("after", nil))
+	cm := &checkpointModel{result: "brief"}
+	next, _, _, err := CompactHistory(t.Context(), cm, history, nil, 65536)
+	if err != nil || len(next) != 9 || len(next[6].ToolCalls) != 1 || next[7].ToolCallID != "tc" || next[8].Content != "after" {
+		t.Fatalf("tool tail not kept: %d %v", len(next), err)
 	}
-	defer rec.Close()
-
-	cap := &SummarizationCapture{}
-	cap.Capture("sum", 5)
-
-	history := []adk.Message{
-		schema.UserMessage("u1"),
-		&schema.Message{Role: schema.Assistant, Content: "a1"},
-		schema.UserMessage("u2"),
-		&schema.Message{Role: schema.Assistant, Content: "a2"},
-	}
-	_ = SyncSummarization(cap, history, rec)
-
-	entries, err := session.LoadSession(rec.UUID())
-	if err != nil {
-		t.Fatalf("LoadSession: %v", err)
-	}
-	var compact *session.Entry
-	for i := range entries {
-		if entries[i].Type == session.EntryCompact {
-			compact = &entries[i]
-			break
+	for _, result := range []string{"", strings.Repeat("huge ", 10000), "fail"} {
+		cm.result = result
+		cm.fail = result == "fail"
+		got, _, _, err := CompactHistory(t.Context(), cm, history, nil, 65536)
+		if err == nil || len(got) != len(history) || got[0] != history[0] {
+			t.Fatalf("summary failure must retain input (error %v)", err)
 		}
 	}
-	if compact == nil {
-		t.Fatal("no compact entry recorded")
+}
+
+func TestTruncateStrUnicode(t *testing.T) {
+	for _, tc := range []struct {
+		s, want string
+		n       int
+	}{{"abc", "ab...", 2}, {"中文测试", "中文...", 2}, {"A🪟B", "A🪟...", 2}, {"你好", "你好", 2}, {"a", "...", -1}} {
+		if got := TruncateStr(tc.s, tc.n); got != tc.want || !utf8.ValidString(got) {
+			t.Errorf("got %q want %q", got, tc.want)
+		}
 	}
-	if compact.Summary != "sum" {
-		t.Errorf("Summary = %q, want %q", compact.Summary, "sum")
+}
+
+func TestCheckpointRejectsPartialInputsAndSummaries(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	history := newTestState(14).Messages
+	history[2].Content = strings.Repeat("Read-only report. ", 500)
+	cm := &checkpointModel{result: "partial", finish: "length"}
+	for _, reason := range []string{"length", "content_filter", "tool_calls"} {
+		cm.finish = reason
+		if got, _, _, err := CompactHistory(t.Context(), cm, history, nil, 8192); err == nil || len(got) != len(history) {
+			t.Fatalf("accepted %q", reason)
+		}
 	}
-	if compact.CompactedN != 5 {
-		t.Errorf("CompactedN = %d, want 5", compact.CompactedN)
+	cm.finish = "stop"
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, _, err := CompactHistory(canceled, cm, history, nil, 8192); !errors.Is(err, context.Canceled) {
+		t.Fatal("accepted canceled summary")
 	}
-	if compact.KeptN != 2 {
-		t.Errorf("KeptN = %d, want 2", compact.KeptN)
+	history[1].ToolCalls = []schema.ToolCall{{ID: "unfinished"}}
+	if _, _, _, err := CompactHistory(t.Context(), cm, history, nil, 8192); err == nil || len(cm.inputs) != 3 {
+		t.Fatal("sent a partial tool group to the summarizer")
+	}
+	history[1].ToolCalls = nil
+	rec, _ := session.NewRecorder(t.TempDir(), "fake", "test")
+	defer rec.Close()
+	rec.RecordUser("only surviving message after rewind")
+	if got, _, _, err := CompactHistory(t.Context(), cm, history, rec, 8192); err == nil || len(got) != len(history) {
+		t.Fatal("accepted divergent journal")
+	}
+}
+
+func TestCheckpointRetainsImageAndCorrection(t *testing.T) {
+	history := newTestState(16).Messages
+	history[2].Content = strings.Repeat("Read-only inventory. ", 500)
+	history[4].Content = "只修改 doc"
+	history[6].UserInputMultiContent = []schema.MessageInputPart{{Type: schema.ChatMessagePartTypeImageURL, Image: &schema.MessageInputImage{MessagePartCommon: schema.MessagePartCommon{MIMEType: "image/png"}}}}
+	next, _, _, err := CompactHistory(t.Context(), &checkpointModel{result: "brief"}, history, nil, 65536)
+	if err != nil || len(next) != 8 || next[1] != history[4] || next[2] != history[6] || next[3].Role != schema.Assistant {
+		t.Fatalf("lost constraints or attachment, history=%d err=%v", len(next), err)
+	}
+}
+
+func TestCheckpointSmallWindowDoesNotSendOversizedSummary(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, oversized := range []string{"tools", "history", "recent"} {
+		history := newTestState(14).Messages
+		history[2].Content = strings.Repeat("inventory ", 120)
+		state := &adk.ChatModelAgentState{Messages: history}
+		switch oversized {
+		case "tools":
+			state.ToolInfos = []*schema.ToolInfo{{Name: "tool", Desc: strings.Repeat("spec", 5000)}}
+		case "history":
+			history[2].Content = strings.Repeat("inventory ", 2000)
+		case "recent":
+			history[12].Content = strings.Repeat("cannot summarize current message ", 1000)
+		}
+		ctx, view := WithTurnHistory(t.Context(), history, nil)
+		cm := &checkpointModel{result: "brief"}
+		mw := NewCheckpointMiddleware(cm, 4096, .75, nil)
+		_, _, err := mw.BeforeModelRewriteState(ctx, state, nil)
+		if err == nil || !strings.Contains(err.Error(), "available input 3072") || view.Replacement(true) != nil {
+			t.Errorf("unusable window %s: %v", oversized, err)
+		}
+		if oversized != "recent" && len(cm.inputs) != 0 {
+			t.Errorf("sent oversized %s", oversized)
+		}
 	}
 }
