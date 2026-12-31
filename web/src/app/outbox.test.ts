@@ -12,7 +12,7 @@ function memory(): OutboxStore {
       const key = scope + '/' + sessionId
       const q = structuredClone(rows.get(key) ?? { sessionId, paused: false, items: [] })
       edit(q)
-      if (q.items.length || q.staged) rows.set(key, q)
+      if (q.items.length || q.staged || q.notes?.length) rows.set(key, q)
       else rows.delete(key)
       return structuredClone(q)
     },
@@ -317,5 +317,41 @@ describe('references in the durable task outbox', () => {
     await wait(() => expect(a.head()).toBeUndefined())
     expect(a.chat).toHaveBeenCalledTimes(2)
     expect(a.chat).toHaveBeenLastCalledWith('kept', undefined, sid, undefined, expect.not.objectContaining({ citation: ref }))
+  })
+})
+
+describe('review drafts', () => {
+  const note = { id: '1', anchor: { path: 'src/main', head: 'a', revision: 'b', digest: 'd', text: '+code', context: '', next: 1 }, comment: 'Verify' }
+  it('keeps an ordered, unsent review across reloads and checks the visible notes atomically', async () => {
+    const a = fixture()
+    await a.box.start()
+    expect(await a.box.review(scope, sid, [], [note])).toBe(true)
+    const b = fixture(a.db)
+    await b.box.start()
+    expect(b.box.getSnapshot().queues.get(sid)?.notes).toEqual([note])
+    expect(await a.box.review(scope, sid, [note], [], 'review request')).toBe(true)
+    expect(await b.box.review(scope, sid, [note], [], 'duplicate')).toBe(false)
+    expect(a.chat).not.toHaveBeenCalled()
+    expect(a.head()?.state).toBe('draft')
+    expect(await b.box.reopenReview('other', sid, a.head()!.id)).toBe(false)
+    expect(await a.box.reopenReview(scope, sid, a.head()!.id)).toBe(true)
+    expect(a.head()).toBeUndefined()
+    expect(a.box.getSnapshot().queues.get(sid)?.notes).toEqual([note])
+  })
+  it('sends a version guard and parks a stale draft without retrying or steering', async () => {
+    const a = fixture()
+    await a.box.start()
+    expect(await a.box.review(scope, sid, [], [note])).toBe(true)
+    expect(await a.box.review(scope, sid, [note], [], 'review request')).toBe(true)
+    a.chat.mockRejectedValueOnce(failure(409, 'review_changed'))
+    const id = a.head()!.id
+    await a.box.change(sid, id, 'retry')
+    await wait(() => expect(a.head()?.state).toBe('reviewChanged'))
+    expect(a.chat).toHaveBeenCalledWith('review request', undefined, sid, undefined, expect.objectContaining({ review_revision: 'b', steer: false }))
+    a.box.wake(sid, id)
+    await new Promise(r => setTimeout(r, 18))
+    expect(a.chat).toHaveBeenCalledTimes(1)
+    expect(await a.box.reopenReview(scope, sid, id)).toBe(true)
+    expect(a.box.getSnapshot().queues.get(sid)?.notes).toEqual([note])
   })
 })

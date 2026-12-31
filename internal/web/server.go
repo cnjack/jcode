@@ -344,35 +344,27 @@ func NewServer(cfg *ServerConfig) *Server {
 		eh = cfg.EventHandler
 	}
 	// The bootstrap Engine carries the per-task run state of the initial session.
-	boot := &Engine{
-		pwd:                  cfg.Pwd,
-		workspaceKind:        session.NormalizeWorkspaceKind(cfg.WorkspaceKind),
-		handler:              h,
-		agent:                cfg.Agent,
-		todoStore:            cfg.TodoStore,
-		recorder:             cfg.Recorder,
-		env:                  cfg.Env,
-		providerName:         cfg.ProviderName,
-		modelName:            cfg.ModelName,
-		mode:                 mode.Parse(cfg.InitialMode).String(),
-		approvalState:        cfg.ApprovalState,
-		eventHandler:         eh,
-		tokenUsage:           cfg.TokenUsage,
-		breakdownFn:          cfg.ContextBreakdownFn,
-		toolSearchStats:      cfg.ToolSearchStats,
-		createAgent:          cfg.CreateAgent,
-		rebuildForMode:       cfg.RebuildForMode,
-		rebuildForAutomation: cfg.RebuildForAutomation,
-		rebuildForRole:       cfg.RebuildForRole,
-	}
-	if boot.tokenUsage == nil {
-		boot.tokenUsage = &model.TokenUsage{}
-	}
-	// The engine's identity is its recorder's session UUID; this is the task_id
-	// stamped on its events and the key in the tasks map.
-	if boot.taskID == "" && boot.recorder != nil {
-		boot.taskID = boot.recorder.UUID()
-	}
+	boot := newEngine(&EngineConfig{
+		Pwd:                  cfg.Pwd,
+		WorkspaceKind:        cfg.WorkspaceKind,
+		Handler:              h,
+		Agent:                cfg.Agent,
+		TodoStore:            cfg.TodoStore,
+		Recorder:             cfg.Recorder,
+		Env:                  cfg.Env,
+		ProviderName:         cfg.ProviderName,
+		ModelName:            cfg.ModelName,
+		Mode:                 mode.Parse(cfg.InitialMode).String(),
+		ApprovalState:        cfg.ApprovalState,
+		EventHandler:         eh,
+		TokenUsage:           cfg.TokenUsage,
+		BreakdownFn:          cfg.ContextBreakdownFn,
+		ToolSearchStats:      cfg.ToolSearchStats,
+		CreateAgent:          cfg.CreateAgent,
+		RebuildForMode:       cfg.RebuildForMode,
+		RebuildForAutomation: cfg.RebuildForAutomation,
+		RebuildForRole:       cfg.RebuildForRole,
+	})
 	artifactShares := cfg.ArtifactShares
 	if artifactShares == nil {
 		artifactShares = cloud.NewArtifactSharePublisher(nil)

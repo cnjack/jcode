@@ -596,6 +596,7 @@ function Shell({ activeView }: { activeView: 'chat' | 'automations' | 'cloud-mob
           {rightPanelOpen && (
             <RightPanel
               activeTab={rightPanelTab}
+              readOnly={activeView !== 'chat'}
               selectedArtifactID={selectedArtifactID}
               onClose={() => setRightPanelOpen(false)}
               onSwitchTab={setRightPanelTab}

@@ -1,3 +1,4 @@
+import type { LineNote } from '../lib/review'
 import { api, isAPIError } from '../lib/api'
 import { browserOutbox } from '../lib/outboxStore'
 import type { LocalMessage, OutboxStore, Outgoing, ConversationQueue, SendState } from '../lib/outboxStore'
@@ -120,11 +121,46 @@ export class Outbox {
     if (!row) return
     if (scope !== this.snapshot.scope) return
     const queues = new Map(this.snapshot.queues)
-    if (row.items.length || row.staged) queues.set(sid, row)
+    if (row.items.length || row.staged || row.notes?.length) queues.set(sid, row)
     else queues.delete(sid)
     this.publish({ queues })
     this.channel?.postMessage(sid)
     return row
+  }
+
+  // All edits compare against the exact notes displayed in this tab. Saving a
+  // review draft moves the notes in the same transaction without sending.
+  async review(scope: string, sid: string, expected: LineNote[], notes: LineNote[], draft?: string) {
+    if (!sid || !scope || this.snapshot.scope !== scope || notes.length > 20) return false
+    let saved = false
+    const row = await this.update(sid, q => {
+      if (JSON.stringify(q.notes ?? []) !== JSON.stringify(expected)) return
+      if (draft) {
+        const version = expected[0]?.anchor.revision
+        if (!version || expected.some(n => n.anchor.revision !== version)) return
+        q.items.push({ id: messageId(), state: 'draft', text: draft, review: expected })
+        delete q.notes
+      } else {
+        q.notes = notes
+      }
+      saved = true
+    }, scope)
+    if (row && !saved) this.notice(sid, 'changed')
+    return !!row && saved
+  }
+
+  async reopenReview(scope: string, sid: string, id: string) {
+    let restored = false
+    const row = await this.update(sid, q => {
+      const item = q.items.find(m => m.id === id)
+      if (!item?.review || !editable(item.state) || q.notes?.length) return
+      q.notes = item.review
+      q.items = q.items.filter(m => m !== item)
+      restored = true
+    }, scope)
+    if (row && !restored) this.notice(sid, 'changed')
+    if (restored) this.wake(sid)
+    return !!row && restored
   }
 
   async stage(sid: string, citation: LocalMessage['citation'], scope: string, expected?: LocalMessage['citation']): Promise<boolean> {
@@ -213,7 +249,7 @@ export class Outbox {
   }
 
   async clear(sid: string) {
-    return !!await this.update(sid, q => { q.items = []; delete q.staged })
+    return !!await this.update(sid, q => { q.items = []; delete q.staged; delete q.notes })
   }
 
   async change(sid: string, id: string, action: 'retry' | 'remove' | 'draft', replacement?: LocalMessage) {
@@ -274,8 +310,8 @@ export class Outbox {
     if (!head || scope !== this.snapshot.scope) return
     const { id } = head
     const pending = !editable(head.state)
-    if ((!pending && q?.paused) || ['failed', 'missingFile', 'unavailable', 'sourceUnavailable'].includes(head.state)) return
-    const steer = id === steerId && !pending && !head.citation && !head.files?.length && !head.images?.length && !head.text.startsWith('/')
+    if ((!pending && q?.paused) || ['failed', 'missingFile', 'unavailable', 'sourceUnavailable', 'reviewChanged'].includes(head.state)) return
+    const steer = id === steerId && !pending && !head.review && !head.citation && !head.files?.length && !head.images?.length && !head.text.startsWith('/')
     const transition = (state: SendState, fallback = false) => this.update(sid, row => {
       const item = first(row)
       if (item?.id !== id) return
@@ -351,6 +387,7 @@ export class Outbox {
       posting = true
       const response = await this.transport.chat(content, undefined, sid, head.images, {
         scope, message_id: id, steer, files, ...(head.citation && { citation: head.citation }),
+        ...(head.review?.length && { review_revision: head.review[0].anchor.revision }),
       })
       if (response.session_id !== sid || !['processing', 'received'].includes(response.status)) {
         throw new Error('Unrecognized acknowledgement')
@@ -385,7 +422,8 @@ export class Outbox {
           this.reconcile(sid)
           return
         }
-        if (error.code === 'source_unavailable') await transition('sourceUnavailable')
+        if (error.code === 'review_changed') await transition('reviewChanged')
+        else if (error.code === 'source_unavailable') await transition('sourceUnavailable')
         else if (error.code === 'attachment_missing') await transition('missingFile')
         else if (error.code === 'unavailable') await transition('unavailable')
         else await transition('failed')

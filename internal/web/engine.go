@@ -214,6 +214,9 @@ func newEngine(c *EngineConfig) *Engine {
 		flowLoader:           c.FlowLoader,
 		recorderInit:         c.RecorderInit,
 	}
+	if e.env != nil {
+		e.env.BeginCheck = e.beginReviewCheck
+	}
 	// Give the approval reviewer (when one is installed on this ApprovalState)
 	// recent conversation context. Harmless when no reviewer is set.
 	if e.approvalState != nil {

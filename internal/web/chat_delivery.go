@@ -17,16 +17,17 @@ import (
 )
 
 type chatRequest struct {
-	Citation  *session.Citation `json:"citation,omitempty"`
-	Steer     bool              `json:"steer,omitempty"`
-	Message   string            `json:"message"`
-	Files     []string          `json:"files,omitempty"`
-	Images    []chatImage       `json:"images,omitempty"`
-	Mode      string            `json:"mode,omitempty"`
-	SessionID string            `json:"session_id,omitempty"`
-	Source    string            `json:"source,omitempty"`
-	MessageID string            `json:"message_id,omitempty"`
-	Scope     string            `json:"scope,omitempty"`
+	ReviewRevision string            `json:"review_revision,omitempty"`
+	Citation       *session.Citation `json:"citation,omitempty"`
+	Steer          bool              `json:"steer,omitempty"`
+	Message        string            `json:"message"`
+	Files          []string          `json:"files,omitempty"`
+	Images         []chatImage       `json:"images,omitempty"`
+	Mode           string            `json:"mode,omitempty"`
+	SessionID      string            `json:"session_id,omitempty"`
+	Source         string            `json:"source,omitempty"`
+	MessageID      string            `json:"message_id,omitempty"`
+	Scope          string            `json:"scope,omitempty"`
 }
 
 func deliveryDigest(raw []byte) string {

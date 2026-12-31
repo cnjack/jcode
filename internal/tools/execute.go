@@ -176,6 +176,10 @@ func (et *executeTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 	}
 
 	config.Logger().Printf("[execute] running (timeout=%dms): %s", timeout, input.Command)
+	var finish func(int)
+	if !et.planOnly && !input.Background && et.env.BeginCheck != nil && !et.env.IsRemote() {
+		finish = et.env.BeginCheck(ctx, et.env.pwd, input.Command)
+	}
 	start := time.Now()
 	stdout, stderr, err := et.env.Exec.Exec(ctx, input.Command, et.env.pwd, time.Duration(timeout)*time.Millisecond)
 	elapsed := time.Since(start)
@@ -185,6 +189,9 @@ func (et *executeTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 	// LLM; Streams/Meta are reconstructed by the web handler via
 	// ParseExecModelOutput for structured UI rendering.
 	res := BuildExecResult(stdout, stderr, err, elapsed, input.Command)
+	if finish != nil {
+		finish(res.Meta.ExitCode)
+	}
 	if IsFatal(err) {
 		// Preserve the structured RemoteTransportError through approval middleware.
 		// In particular, an outcome-unknown SSH command must never be presented to

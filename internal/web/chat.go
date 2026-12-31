@@ -45,6 +45,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		historyUnavailable(w)
 		return
 	}
+	if req.ReviewRevision != "" && (receipt == nil || req.Steer || req.Source != "" || req.Citation != nil || len(req.Files) != 0 || len(req.Images) != 0) {
+		staleReview(w)
+		return
+	}
 	if req.Steer {
 		s.offerSupplement(w, r, &req, receipt)
 		return
@@ -106,6 +110,16 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		if unavailable {
 			eng.running.Store(false)
 			writeJSON(w, http.StatusConflict, map[string]string{"code": "unavailable", "error": "original conversation is unavailable"})
+			return
+		}
+	}
+	if req.ReviewRevision != "" {
+		stop := context.AfterFunc(r.Context(), admission.cancel)
+		valid := eng.reviewCurrent(admission.ctx, req.ReviewRevision)
+		stop()
+		if !valid || admission.ctx.Err() != nil || r.Context().Err() != nil {
+			eng.running.Store(false)
+			staleReview(w)
 			return
 		}
 	}

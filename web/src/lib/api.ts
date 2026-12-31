@@ -283,7 +283,7 @@ export const api = {
       '/api/chat/receipt?' + new URLSearchParams({ session_id: sessionId, message_id: id }), { cache: 'no-store' },
     ),
   chat: (message: string, mode?: AgentMode, sessionId?: string, images?: ChatImage[],
-    delivery?: { scope: string; message_id: string; steer?: boolean; files?: string[]; citation?: import('./types').Citation }) =>
+    delivery?: { scope: string; message_id: string; steer?: boolean; files?: string[]; review_revision?: string; citation?: import('./types').Citation }) =>
     request<{ status: string; session_id: string; steered?: boolean }>('/api/chat', {
       method: 'POST',
       body: JSON.stringify({
@@ -359,6 +359,9 @@ export const api = {
     const q = taskId ? `?task_id=${encodeURIComponent(taskId)}` : ''
     return request<WorkspaceInfo>(`/api/workspace${q}`)
   },
+  reviewSnapshot: (sid: string) => request<import('./review').ReviewSnapshot>(
+    `/api/sessions/${encodeURIComponent(sid)}/changes?review=1`, { cache: 'no-store' },
+  ),
   worktrees: (sid: string) => request<WorktreePreview>(`/api/tasks/${encodeURIComponent(sid)}/worktrees`, { cache: 'no-store' }),
   worktreeAction: (sid: string, action: WorktreeAction) => request<Worktree>(
     `/api/tasks/${encodeURIComponent(sid)}/worktrees`, { method: 'POST', body: JSON.stringify(action) },

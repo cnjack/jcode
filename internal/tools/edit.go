@@ -21,13 +21,14 @@ type EditOp struct {
 }
 
 type EditInput struct {
-	FilePath   string   `json:"file_path"`
-	OldString  string   `json:"old_string"`
-	NewString  string   `json:"new_string"`
-	ReplaceAll bool     `json:"replace_all,omitempty"`
-	StartLine  int      `json:"start_line,omitempty"`
-	EndLine    int      `json:"end_line,omitempty"`
-	Edits      []EditOp `json:"edits,omitempty"`
+	Changes    []FileChange `json:"changes,omitempty"`
+	FilePath   string       `json:"file_path"`
+	OldString  string       `json:"old_string"`
+	NewString  string       `json:"new_string"`
+	ReplaceAll bool         `json:"replace_all,omitempty"`
+	StartLine  int          `json:"start_line,omitempty"`
+	EndLine    int          `json:"end_line,omitempty"`
+	Edits      []EditOp     `json:"edits,omitempty"`
 }
 
 func (e *Env) NewEditTool() tool.InvokableTool {
@@ -40,64 +41,69 @@ func (e *Env) NewEditTool() tool.InvokableTool {
 - Use start_line/end_line to narrow the search scope when old_string is ambiguous.
 - Whitespace (including trailing spaces and line endings) must match exactly.
 - edits and old_string are mutually exclusive.`,
-		ParamsOneOf: schema.NewParamsOneOfByParams(map[string]*schema.ParameterInfo{
-			"file_path": {
-				Type:     schema.String,
-				Desc:     "The absolute path to the file to modify or create (preferred). Relative paths are resolved against the working directory.",
-				Required: true,
-			},
-			"old_string": {
-				Type:     schema.String,
-				Desc:     "The text to replace. Must match exactly. Leave empty to create a new file. Mutually exclusive with edits.",
-				Required: false,
-			},
-			"new_string": {
-				Type:     schema.String,
-				Desc:     "The replacement text, or the full file content when creating.",
-				Required: false,
-			},
-			"replace_all": {
-				Type:     schema.Boolean,
-				Desc:     "If true, replace all occurrences of old_string. Default false.",
-				Required: false,
-			},
-			"start_line": {
-				Type:     schema.Integer,
-				Desc:     "Optional 1-based start line to narrow the search scope for old_string.",
-				Required: false,
-			},
-			"end_line": {
-				Type:     schema.Integer,
-				Desc:     "Optional 1-based end line to narrow the search scope for old_string.",
-				Required: false,
-			},
-			"edits": {
-				Type:     schema.Array,
-				Desc:     "Array of edit operations, applied sequentially. Mutually exclusive with old_string.",
-				Required: false,
-				ElemInfo: &schema.ParameterInfo{
-					Type: schema.Object,
-					SubParams: map[string]*schema.ParameterInfo{
-						"old_string": {
-							Type:     schema.String,
-							Desc:     "Exact text to replace.",
-							Required: true,
-						},
-						"new_string": {
-							Type:     schema.String,
-							Desc:     "Replacement text.",
-							Required: true,
-						},
-						"replace_all": {
-							Type: schema.Boolean,
-							Desc: "Replace all occurrences of old_string in this edit. Default false.",
-						},
+	}
+	params := map[string]*schema.ParameterInfo{
+		"file_path": {
+			Type:     schema.String,
+			Desc:     "The absolute path to the file to modify or create (preferred). Relative paths are resolved against the working directory.",
+			Required: true,
+		},
+		"old_string": {
+			Type:     schema.String,
+			Desc:     "The text to replace. Must match exactly. Leave empty to create a new file. Mutually exclusive with edits.",
+			Required: false,
+		},
+		"new_string": {
+			Type:     schema.String,
+			Desc:     "The replacement text, or the full file content when creating.",
+			Required: false,
+		},
+		"replace_all": {
+			Type:     schema.Boolean,
+			Desc:     "If true, replace all occurrences of old_string. Default false.",
+			Required: false,
+		},
+		"start_line": {
+			Type:     schema.Integer,
+			Desc:     "Optional 1-based start line to narrow the search scope for old_string.",
+			Required: false,
+		},
+		"end_line": {
+			Type:     schema.Integer,
+			Desc:     "Optional 1-based end line to narrow the search scope for old_string.",
+			Required: false,
+		},
+		"edits": {
+			Type:     schema.Array,
+			Desc:     "Array of edit operations, applied sequentially. Mutually exclusive with old_string.",
+			Required: false,
+			ElemInfo: &schema.ParameterInfo{
+				Type: schema.Object,
+				SubParams: map[string]*schema.ParameterInfo{
+					"old_string": {
+						Type:     schema.String,
+						Desc:     "Exact text to replace.",
+						Required: true,
+					},
+					"new_string": {
+						Type:     schema.String,
+						Desc:     "Replacement text.",
+						Required: true,
+					},
+					"replace_all": {
+						Type: schema.Boolean,
+						Desc: "Replace all occurrences of old_string in this edit. Default false.",
 					},
 				},
 			},
-		}),
+		},
 	}
-
+	if _, ok := e.Exec.(*LocalExecutor); ok {
+		info.Desc += "\n- For one approved local group instead of file_path, use changes (1-16). Read all existing sources first. Paths must be distinct, in the project, under existing folders. Use action create with new_string, edit with one unique old_string and new_string, move with destination or delete. Preflight the entire group and stop on a conflict."
+		params["file_path"].Required = false
+		params["changes"] = groupSchema()
+	}
+	info.ParamsOneOf = schema.NewParamsOneOfByParams(params)
 	return &editTool{
 		env:  e,
 		info: info,
@@ -119,6 +125,9 @@ func (e *editTool) InvokableRun(ctx context.Context, argumentsInJSON string, opt
 		return "", fmt.Errorf("failed to parse input: %w", err)
 	}
 
+	if input.Changes != nil {
+		return e.env.editGroup(ctx, argumentsInJSON, input.Changes)
+	}
 	if input.FilePath == "" {
 		return "", fmt.Errorf("file_path is required")
 	}

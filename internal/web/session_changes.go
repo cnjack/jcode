@@ -99,6 +99,10 @@ func (s *Server) handleSessionChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
+	if r.URL.Query().Get("review") == "1" {
+		s.handleReviewSnapshot(ctx, w, sid, pwd)
+		return
+	}
 	result, err := inspectSessionChanges(ctx, sid, pwd)
 	if err != nil {
 		writeJSON(w, 409, map[string]string{"error": err.Error()})

@@ -75,6 +75,14 @@ func (m *Manager) RecordEvidence(ctx context.Context, r Record, action, expected
 // AcquirePath is cheap for ordinary projects. Managed directories can only
 // be used while registered, active and exclusively leased to this turn.
 func (m *Manager) AcquirePath(ctx context.Context, pwd string) (func(), error) {
+	r, err := m.activeAt(ctx, pwd, verifyOwnership)
+	if err != nil || r == nil {
+		return nil, err
+	}
+	return m.use(ctx, *r, verifyOwnership)
+}
+
+func (m *Manager) activeAt(ctx context.Context, pwd string, check validator) (*Record, error) {
 	base := filepath.Clean(m.dir)
 	clean := filepath.Clean(pwd)
 	if !inside(base, clean) {
@@ -100,9 +108,30 @@ func (m *Manager) AcquirePath(ctx context.Context, pwd string) (func(), error) {
 	}
 	// A chat turn may repair a branch switch or detached HEAD. Evidence,
 	// isolated agent creation and moves still require the recorded branch.
-	r, err := m.lookup(ctx, clean, filepath.Base(clean), verifyOwnership)
+	r, err := m.lookup(ctx, clean, filepath.Base(clean), check)
 	if err != nil || r.Archived || r.Path != clean {
 		return nil, errChanged
 	}
-	return m.use(ctx, r, verifyOwnership)
+	return &r, nil
+}
+
+// ReviewBase keeps the isolated checkout's creation commit as its base.
+// A regular project follows the current HEAD used by Session Changes.
+func (m *Manager) ReviewBase(ctx context.Context, pwd string) (Record, error) {
+	r, err := m.activeAt(ctx, pwd, verify)
+	if err != nil {
+		return Record{}, err
+	}
+	if r != nil {
+		return *r, nil
+	}
+	root, _, err := repository(ctx, pwd)
+	if err != nil {
+		return Record{}, err
+	}
+	dir, err := git(ctx, root, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return Record{}, err
+	}
+	return Record{ID: root, Path: root, GitDir: dir}, nil
 }

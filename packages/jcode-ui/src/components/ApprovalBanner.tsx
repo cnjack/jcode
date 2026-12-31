@@ -277,6 +277,10 @@ function ResolvedNote({ approval }: { approval: Approval }) {
 function extractTarget(approval: Approval): string {
   try {
     const a = JSON.parse(approval.tool_args)
+    if (approval.tool_name === 'edit' && Array.isArray(a.changes)) {
+      return a.changes.map((change: { action: string; file_path: string; destination?: string }) =>
+        [change.action, change.file_path, change.destination && '→ ' + change.destination].filter(Boolean).join(' ')).join(' · ')
+    }
     return a.command ?? a.path ?? a.file_path ?? a.pattern ?? ''
   } catch {
     return ''
