@@ -137,6 +137,7 @@ func newAgent(
 	if disclosureMiddleware := newToolSearchDisclosureMiddleware(disclosureGroups); disclosureMiddleware != nil {
 		enhanced = append(enhanced, disclosureMiddleware)
 	}
+	enhanced = append(enhanced, toolpolicy.NewBatchOrder())
 	enhanced = append(enhanced, handlers...)
 	// PreToolUse hook sits OUTSIDE approval: it can deny, rewrite args, or mark the
 	// call pre-approved (so approval skips its prompt) before the gate runs.

@@ -47,13 +47,13 @@ func TestFlowToolMatrixUsesPlanExecuteOnlyForExplore(t *testing.T) {
 
 func TestFlowAgentHandlersFoldNonFatalToolErrors(t *testing.T) {
 	handlers := flowAgentHandlers()
-	if len(handlers) != 1 {
-		t.Fatalf("flow handlers = %d, want one safe middleware", len(handlers))
+	if len(handlers) != 2 {
+		t.Fatalf("flow handlers = %d, want ordering followed by safe middleware", len(handlers))
 	}
 	endpoint := func(context.Context, string, ...tool.Option) (string, error) {
 		return "partial", errors.New("flow tool failed")
 	}
-	wrapper, err := handlers[0].WrapInvokableToolCall(
+	wrapper, err := handlers[1].WrapInvokableToolCall(
 		context.Background(), endpoint, &adk.ToolContext{Name: "read"})
 	if err != nil {
 		t.Fatalf("WrapInvokableToolCall() error = %v", err)

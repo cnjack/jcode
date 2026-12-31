@@ -356,7 +356,7 @@ func runInner(
 				}
 			}
 			historyOutput, persistErr = rec.RecordToolResultWithDetails(
-				name, output, toolCallID, err, ev.Denied, ev.Duration,
+				name, output, toolCallID, ev.Err, ev.Denied, ev.Duration,
 				session.ToolResultDetails{
 					OperationID: ev.OperationID, Outcome: string(ev.Outcome),
 					ErrorCode: ev.ErrorCode, Provider: ev.Provider, Model: ev.Model,
@@ -868,8 +868,41 @@ func decorateToolCallEvent(event *handler.ToolCallEvent) {
 	event.Phase = handler.ToolPhaseQueued
 }
 
+// Nonfatal tool failures are returned to the model as text. Restore the
+// outcome on both the live event and the persisted receipt. Restrict this
+// classification to mutation tools, never data read from a file or command.
+func decorateMutationResult(ev *handler.ToolResultEvent) {
+	if ev.Denied {
+		return
+	}
+	message := strings.TrimPrefix(ev.Output, "Tool execution failed: ")
+	switch {
+	case ev.Output == session.InterruptedToolOutput:
+		ev.Phase, ev.Outcome = handler.ToolPhaseUncertain, handler.ToolOutcomeUncertain
+		ev.ErrorCode = "write_interrupted"
+	case strings.HasPrefix(message, "conflict: file "):
+		ev.Phase, ev.Outcome = handler.ToolPhaseFailed, handler.ToolOutcomeFailed
+		ev.ErrorCode = "file_conflict"
+	case ev.Err != nil || message != ev.Output || strings.HasPrefix(message, "Tool execution panicked:") || strings.HasPrefix(message, "Tool approval error:"):
+		ev.Phase, ev.Outcome = handler.ToolPhaseFailed, handler.ToolOutcomeFailed
+		ev.ErrorCode = "file_mutation_failed"
+	default:
+		return
+	}
+	if ev.Err == nil {
+		ev.Err = errors.New(message)
+	}
+}
+
 func decorateToolResultEvent(event *handler.ToolResultEvent) {
-	if event == nil || event.Name != "generate_image" {
+	if event == nil {
+		return
+	}
+	if event.Name == "edit" || event.Name == "write" {
+		decorateMutationResult(event)
+		return
+	}
+	if event.Name != "generate_image" {
 		return
 	}
 	event.Surface = handler.ToolSurfaceStandalone

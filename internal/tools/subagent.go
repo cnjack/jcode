@@ -18,6 +18,7 @@ import (
 	internalmodel "github.com/cnjack/jcode/internal/model"
 	"github.com/cnjack/jcode/internal/session"
 	"github.com/cnjack/jcode/internal/telemetry"
+	"github.com/cnjack/jcode/internal/toolpolicy"
 	"github.com/cnjack/jcode/internal/usage"
 )
 
@@ -311,7 +312,7 @@ func (s *subagentTool) InvokableRun(ctx context.Context, argumentsInJSON string,
 		}
 		// Safe error handling MUST be appended last (innermost) so Langfuse
 		// traces record the folded result, not the raw error/panic.
-		middlewares = append(middlewares, newSafeToolMiddleware())
+		middlewares = append(middlewares, toolpolicy.NewBatchOrder(), newSafeToolMiddleware())
 
 		ag, err := adk.NewChatModelAgent(runCtx, &adk.ChatModelAgentConfig{
 			Name:        fmt.Sprintf("subagent-%s", input.Name),

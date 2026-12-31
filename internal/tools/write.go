@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/cloudwego/eino/components/tool"
 	"github.com/cloudwego/eino/schema"
+
+	"github.com/cnjack/jcode/internal/toolpolicy"
 )
 
 const MaxWriteFileSize = 10 * 1024 * 1024 // 10MB
@@ -65,60 +66,35 @@ func (w *writeTool) InvokableRun(ctx context.Context, argumentsInJSON string, op
 		return "", fmt.Errorf("content too large (%d bytes, max %d)", len(input.Content), MaxWriteFileSize)
 	}
 
-	fi, err := w.env.Exec.Stat(ctx, input.FilePath)
+	m, err := w.env.beginMutation(ctx, input.FilePath)
+	if err != nil {
+		return "", err
+	}
+	defer m.release()
+	if toolpolicy.WrittenInBatch(ctx, m.key.scope, m.key.path) {
+		return fmt.Sprintf("conflict: file %s was already changed in this batch. Re-read it before replacing its contents", input.FilePath), nil
+	}
+	fi, err := m.exec.Stat(ctx, input.FilePath)
 	if err != nil {
 		return "", fmt.Errorf("failed to inspect file %s before writing: %w", input.FilePath, err)
 	}
 	isNew := fi == nil || !fi.Exists
 
-	var oldContent string
-	var backupPath string
-
+	var existing []byte
 	if !isNew {
-		// Conflict detection. Remote (SSH/Docker) sessions skip it: the
-		// tracker stats the local filesystem and would misreport remote
-		// files as gone or unread.
-		if w.env.FileTracker != nil && !w.env.IsRemote() {
-			cr, err := w.env.FileTracker.CheckConflict(input.FilePath)
-			if err == nil {
-				switch cr.Status {
-				case ConflictModified:
-					return fmt.Sprintf("conflict: file %s was modified externally since last read. Please re-read the file before writing", input.FilePath), nil
-				case ConflictFileGone:
-					// File was deleted externally; treat as new.
-					isNew = true
-				case ConflictNeverRead:
-					return fmt.Sprintf("file %s already exists but has not been read yet. Use the read tool to read it before overwriting", input.FilePath), nil
-				}
-			}
-		}
-
-		// Read existing content for backup and diff.
-		existing, err := w.env.Exec.ReadFile(ctx, input.FilePath)
+		existing, err = m.exec.ReadFile(ctx, input.FilePath)
 		if err != nil {
 			return "", fmt.Errorf("failed to read existing file %s before writing: %w", input.FilePath, err)
 		}
-		oldContent = string(existing)
-		// Backup before overwriting.
-		if w.env.FileTracker != nil {
-			bp, bErr := w.env.FileTracker.CreateBackup(input.FilePath, existing)
-			if bErr == nil {
-				backupPath = bp
-			}
+		if err := m.checkConflict(existing); err != nil {
+			return err.Error(), nil
 		}
 	}
-
-	if err := w.env.Exec.WriteFile(ctx, input.FilePath, []byte(input.Content), 0644); err != nil {
-		return "", toolErrf("write_failed", hintWriteFailed, "failed to write file %s: %w", input.FilePath, err)
+	backupPath, err := m.commit(ctx, existing, []byte(input.Content), isNew)
+	if err != nil {
+		return "", err
 	}
-
-	// Update FileTracker after write (local only: os.Stat cannot see remote files).
-	if w.env.FileTracker != nil && !w.env.IsRemote() {
-		if info, err := os.Stat(input.FilePath); err == nil {
-			w.env.FileTracker.UpdateAfterWrite(input.FilePath, []byte(input.Content), info.ModTime())
-		}
-	}
-
+	oldContent := string(existing)
 	lines := strings.Count(input.Content, "\n") + 1
 	action := "Created"
 	if !isNew {

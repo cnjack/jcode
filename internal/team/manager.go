@@ -23,6 +23,7 @@ import (
 	internalmodel "github.com/cnjack/jcode/internal/model"
 	"github.com/cnjack/jcode/internal/session"
 	"github.com/cnjack/jcode/internal/telemetry"
+	"github.com/cnjack/jcode/internal/toolpolicy"
 	"github.com/cnjack/jcode/internal/usage"
 )
 
@@ -653,6 +654,7 @@ func (m *Manager) runAgentTurn(ctx context.Context, state *TeammateState) (strin
 		ctx = m.deps.Tracer.WithChildTrace(ctx, fmt.Sprintf("teammate-%s", state.Identity.AgentName))
 		handlers = append(handlers, m.deps.Tracer.ChildAgentMiddleware())
 	}
+	handlers = append(handlers, toolpolicy.NewBatchOrder())
 	handlers = append(handlers, m.deps.HandlersFactory(
 		state.Identity.AgentName, state.Identity.Color, permission)...)
 
