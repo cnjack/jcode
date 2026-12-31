@@ -12,7 +12,7 @@ function memory(): OutboxStore {
       const key = scope + '/' + sessionId
       const q = structuredClone(rows.get(key) ?? { sessionId, paused: false, items: [] })
       edit(q)
-      if (q.items.length) rows.set(key, q)
+      if (q.items.length || q.staged) rows.set(key, q)
       else rows.delete(key)
       return structuredClone(q)
     },
@@ -257,5 +257,45 @@ describe('delivery acknowledgement and removal races', () => {
     await wait(() => expect(a.head()).toBeUndefined())
     expect(a.box.onAccepted).toHaveBeenCalledWith(sid, expect.anything(), 'exactly once', false, 'stable')
     expect(a.chat).not.toHaveBeenCalled()
+  })
+})
+
+describe('references in the durable task outbox', () => {
+  const ref = { session: 'source', entry: 3, start: 9, end: 11, version: 'a'.repeat(64) }
+  it('preserves a staged reference across restarts and refuses stale edits from another tab', async () => {
+    const a = fixture()
+    await a.box.start()
+    expect(await a.box.stage(sid, ref, scope)).toBe(true)
+    const b = fixture(a.db)
+    await b.box.start()
+    expect(b.box.getSnapshot().queues.get(sid)?.staged).toEqual(ref)
+    const replacement = { ...ref, end: 12 }
+    expect(await a.box.stage(sid, replacement, scope, ref)).toBe(true)
+    expect(await b.box.stage(sid, undefined, scope, ref)).toBe(false)
+    expect(await b.box.stage(sid, ref, scope)).toBe(false)
+    expect(await b.box.enqueue(sid, { text: 'keep this', citation: ref })).toBe(false)
+    expect(b.box.getSnapshot().queues.get(sid)?.staged).toEqual(replacement)
+    expect(b.chat).not.toHaveBeenCalled()
+    expect(await b.box.stage(sid, undefined, 'another', replacement)).toBe(false)
+    expect(await b.box.stage(sid, undefined, scope, replacement)).toBe(true)
+  })
+  it('keeps a revoked citation editable and waits for an explicit retry of the new draft', async () => {
+    const a = fixture()
+    await a.box.start()
+    a.chat.mockRejectedValueOnce(failure(404, 'source_unavailable'))
+    await a.box.stage(sid, ref, scope)
+    expect(await a.box.enqueue(sid, { text: 'kept', citation: ref })).toBe(true)
+    await wait(() => expect(a.head()?.state).toBe('sourceUnavailable'))
+    const id = a.head()!.id
+    expect(a.chat).toHaveBeenCalledWith('kept', undefined, sid, undefined, expect.objectContaining({ message_id: id, citation: ref, steer: false }))
+    await a.box.change(sid, id, 'draft', { text: 'kept', citation: undefined })
+    expect(a.head()).toMatchObject({ text: 'kept', state: 'draft' })
+    expect(a.head()?.id).not.toBe(id)
+    expect(a.head()?.citation).toBeUndefined()
+    expect(a.chat).toHaveBeenCalledTimes(1)
+    await a.box.change(sid, a.head()!.id, 'retry')
+    await wait(() => expect(a.head()).toBeUndefined())
+    expect(a.chat).toHaveBeenCalledTimes(2)
+    expect(a.chat).toHaveBeenLastCalledWith('kept', undefined, sid, undefined, expect.not.objectContaining({ citation: ref }))
   })
 })

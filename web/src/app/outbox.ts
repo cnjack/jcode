@@ -3,7 +3,7 @@ import { browserOutbox } from '../lib/outboxStore'
 import type { LocalMessage, OutboxStore, Outgoing, ConversationQueue, SendState } from '../lib/outboxStore'
 import { droppedFilePrompt } from 'jcode-ui/product'
 
-type Notice = 'received' | 'steered' | 'nextTurn' | 'fallback' | 'storage'
+type Notice = 'received' | 'steered' | 'nextTurn' | 'fallback' | 'storage' | 'changed'
 interface Snapshot {
   scope: string
   queues: Map<string, ConversationQueue>
@@ -13,6 +13,11 @@ interface Snapshot {
 function messageId() {
   // getRandomValues also works in a browser connected to a LAN server.
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
+}
+
+function sameReference(a: LocalMessage['citation'], b: LocalMessage['citation']) {
+  return a?.session === b?.session && a?.entry === b?.entry && a?.start === b?.start &&
+    a?.end === b?.end && a?.version === b?.version && !!a?.branch === !!b?.branch
 }
 
 function first(q?: ConversationQueue) {
@@ -115,11 +120,23 @@ export class Outbox {
     if (!row) return
     if (scope !== this.snapshot.scope) return
     const queues = new Map(this.snapshot.queues)
-    if (row.items.length) queues.set(sid, row)
+    if (row.items.length || row.staged) queues.set(sid, row)
     else queues.delete(sid)
     this.publish({ queues })
     this.channel?.postMessage(sid)
     return row
+  }
+
+  async stage(sid: string, citation: LocalMessage['citation'], scope: string, expected?: LocalMessage['citation']) {
+    if (!scope || !sid || scope !== this.snapshot.scope) return false
+    let saved = false
+    const row = await this.update(sid, q => {
+      if (!sameReference(q.staged, expected)) return
+      q.staged = citation
+      saved = true
+    }, scope)
+    if (row && !saved) this.notice(sid, 'changed')
+    return !!row && saved
   }
 
   async enqueue(sid: string, message: LocalMessage, draft = false) {
@@ -128,8 +145,17 @@ export class Outbox {
       await this.start()
       if (!sid || generation !== this.generation) return false
       const item: Outgoing = { ...message, id: messageId(), state: draft ? 'draft' : 'queued' }
-      const row = await this.update(sid, q => { q.items.push(item) })
-      if (!row) return false
+      let saved = false
+      const row = await this.update(sid, q => {
+        // A second window may have changed the selection while this editor
+        // was open. Never silently attach a different reference.
+        if (!sameReference(q.staged, message.citation)) return
+        q.items.push(item)
+        delete q.staged
+        saved = true
+      })
+      if (row && !saved) this.notice(sid, 'changed')
+      if (!row || !saved) return false
       if (!draft) this.wake(sid)
       return true
     } catch {
@@ -157,7 +183,7 @@ export class Outbox {
   }
 
   async clear(sid: string) {
-    return !!await this.update(sid, q => { q.items = [] })
+    return !!await this.update(sid, q => { q.items = []; delete q.staged })
   }
 
   async change(sid: string, id: string, action: 'retry' | 'remove' | 'draft', replacement?: LocalMessage) {
@@ -219,7 +245,7 @@ export class Outbox {
     const { id } = head
     const pending = !editable(head.state)
     if ((!pending && q?.paused) || ['failed', 'missingFile', 'unavailable'].includes(head.state)) return
-    const steer = id === steerId && !pending && !head.files?.length && !head.images?.length && !head.text.startsWith('/')
+    const steer = id === steerId && !pending && !head.citation && !head.files?.length && !head.images?.length && !head.text.startsWith('/')
     const transition = (state: SendState, fallback = false) => this.update(sid, row => {
       const item = first(row)
       if (item?.id !== id) return
@@ -294,7 +320,7 @@ export class Outbox {
       content = [head.text, ...files.map(droppedFilePrompt)].filter(Boolean).join('\n\n')
       posting = true
       const response = await this.transport.chat(content, undefined, sid, head.images, {
-        scope, message_id: id, steer, files,
+        scope, message_id: id, steer, files, ...(head.citation && { citation: head.citation }),
       })
       if (response.session_id !== sid || !['processing', 'received'].includes(response.status)) {
         throw new Error('Unrecognized acknowledgement')
@@ -329,7 +355,8 @@ export class Outbox {
           this.reconcile(sid)
           return
         }
-        if (error.code === 'attachment_missing') await transition('missingFile')
+        if (error.code === 'source_unavailable') await transition('sourceUnavailable')
+        else if (error.code === 'attachment_missing') await transition('missingFile')
         else if (error.code === 'unavailable') await transition('unavailable')
         else await transition('failed')
         return

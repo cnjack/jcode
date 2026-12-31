@@ -72,6 +72,11 @@ interface ReplayGenerationOperation {
 /** Rebuild the visible transcript from the durable JSONL contract. Operation
  * entries win over generic tool_result strings; a same-operation Artifact is
  * the next strongest proof of success. */
+type Citation = import('../lib/types').Citation
+function citationSources(ref?: Citation) {
+  return ref ? [{ id: ref.session + ':' + ref.entry + ':' + ref.version, title: i18n.t('historySource.insert') + ' · ' + ref.session.slice(-6) + ' · #' + ref.entry, citation: ref }] : undefined
+}
+
 export function replayTimeline(entries: SessionEntry[], sessionRunning: boolean): ThreadItem[] {
   const artifactsByID = replayArtifacts(entries)
   const occurrenceIndex = replayOperationsByOccurrence(entries)
@@ -96,7 +101,7 @@ export function replayTimeline(entries: SessionEntry[], sessionRunning: boolean)
         },
       })
     } else if (e.type === 'user' && (e.content || (e.images && e.images.length > 0))) {
-      timeline.push({ kind: 'message', seq: nextSeq(), data: { id: e.receipt?.key || genId('msg'), role: 'user', content: e.content || '', timestamp: ts(e.timestamp), images: e.images } })
+      timeline.push({ kind: 'message', seq: nextSeq(), data: { id: e.receipt?.key || genId('msg'), role: 'user', content: e.content || '', timestamp: ts(e.timestamp), images: e.images, sources: citationSources(e.receipt?.citation) } })
     } else if (e.type === 'assistant' && e.content) {
       timeline.push({ kind: 'message', seq: nextSeq(), data: { id: genId('asst'), role: 'assistant', content: e.content, timestamp: ts(e.timestamp) } })
     } else if (e.type === 'agent_change') {
@@ -596,13 +601,14 @@ const chatSlice = createSlice({
     },
     addMessage(
       s,
-      a: { payload: { id?: string; role: Message['role']; content: string; source?: string; images?: Message['images']; level?: Message['level']; detail?: string; durationMs?: number } },
+      a: { payload: { id?: string; role: Message['role']; content: string; source?: string; citation?: Citation; images?: Message['images']; level?: Message['level']; detail?: string; durationMs?: number } },
     ) {
       if (a.payload.id && s.timeline.some(item => item.kind === 'message' && item.data.id === a.payload.id)) return
       const msg: Message = {
         id: genId('msg'),
         timestamp: Date.now(),
         ...a.payload,
+        sources: citationSources(a.payload.citation),
       }
       s.timeline.push({ kind: 'message', data: msg, seq: nextSeq() })
     },
@@ -1654,6 +1660,8 @@ export type SettingsTab =
   | 'developer'
 
 interface UiState {
+  historyFor?: string
+  sourcePreview?: Citation
   activeView: View
   settingsTab: SettingsTab
   paletteOpen: boolean
@@ -1685,7 +1693,16 @@ const uiSlice = createSlice({
   name: 'ui',
   initialState: initialUi,
   reducers: {
+    showHistory(s, a: { payload: string }) {
+      s.historyFor = a.payload
+      s.sourcePreview = undefined
+    },
+    inspectHistory(s, a: { payload: { sid: string; citation: Citation } }) {
+      s.historyFor = a.payload.sid
+      s.sourcePreview = a.payload.citation
+    },
     setView(s, a: { payload: View }) {
+      if (a.payload !== 'chat') s.historyFor = undefined
       s.activeView = a.payload
     },
     setSettingsTab(s, a: { payload: SettingsTab }) {
@@ -2846,6 +2863,7 @@ async function provisionNewChat(
     if (resp.model !== undefined) dispatch(modelActions.setModel(resp.model))
     if (resp.agent !== undefined) dispatch(modelActions.setAgent(resp.agent))
     if (resp.mode !== undefined) dispatch(modelActions.setMode(normalizeMode(resp.mode)))
+    return resp.session_id
   } catch (error) {
     const latest = getState()
     const stillOwnsUI = !guarded || (
@@ -2888,6 +2906,16 @@ export const startFreshChat = createAsyncThunk(
       requireIdle: input?.requireIdle,
     })
   },
+)
+
+// A source must only land in the exact task provisioned by this action.
+// Leave the current conversation intact if the server rejects the branch.
+export const startSessionBranch = createAsyncThunk(
+  'session/startBranch',
+  async (expectedSessionId: string, { dispatch, getState }) =>
+    provisionNewChat(dispatch as AppDispatch, () => getState() as RootState, {
+      expectedSessionId, surfaceError: true,
+    }),
 )
 
 export const startScratchChat = createAsyncThunk('session/startScratch', async (_, { dispatch, getState }) => {

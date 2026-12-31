@@ -8,9 +8,10 @@
  * desktop behavior is unchanged; only the location of the code moved.
  */
 
-import { createElement, useMemo, useSyncExternalStore } from 'react'
+import { createElement, Fragment, useMemo, useSyncExternalStore } from 'react'
 import { outbox } from './outbox'
 import { useSessionSpending } from '../components/SessionSpending'
+import { SessionSources } from '../components/SessionSources'
 import { DeliveryQueue } from '../components/DeliveryQueue'
 import { useTranslation } from 'react-i18next'
 import type { ProductComposerHost, ProductComposerStrings } from 'jcode-ui/product'
@@ -19,6 +20,7 @@ import { store } from './store'
 import type { RootState } from './store'
 import {
   chatActions,
+  uiActions,
   modelActions,
   sessionActions,
   loadWorkspaceState,
@@ -385,8 +387,11 @@ export function useProductComposerHost(): ProductComposerHost {
   const delivery = useMemo<NonNullable<ProductComposerHost['delivery']>>(() => ({
     scope,
     hasNext: !!queue && !queue.paused && queue.items.some(item => item.state !== 'draft'),
-    queue: createElement(DeliveryQueue, { sid: sessionId, running }),
-    submit: (sid, input, draft) => outbox.enqueue(sid, input, draft),
+    queue: createElement(Fragment, null,
+      createElement(SessionSources, { key: sessionId, sid: sessionId, scope, staged: queue?.staged }),
+      createElement(DeliveryQueue, { sid: sessionId, running }),
+    ),
+    submit: (sid, input, draft) => outbox.enqueue(sid, { ...input, citation: queue?.staged }, draft),
     saveDraftLabel: t('chat.delivery.saveDraft'),
   }), [t, sessionId, running, scope, queue])
 
@@ -396,6 +401,11 @@ export function useProductComposerHost(): ProductComposerHost {
     () => ({
       delivery,
       spending,
+      historyPicker: sessionId && scope ? {
+        label: t('historySource.insert'),
+        goalConflict: queue?.staged ? t('historySource.goalConflict') : undefined,
+        open: () => { store.dispatch(uiActions.showHistory(sessionId)) },
+      } : undefined,
       providerName,
       modelName,
       mode,
@@ -423,7 +433,7 @@ export function useProductComposerHost(): ProductComposerHost {
     [
       providerName, modelName, mode, providers, favoriteModels, recentModels,
       imageSupport, effortOverrides, agents, agentName, slashCommands, hasMessages, goalArmed,
-      delivery, spending, sessionId, projectPath, workspaceKind, tasks, strings,
+      delivery, spending, sessionId, queue, projectPath, workspaceKind, tasks, strings, scope, t,
     ],
   )
 }

@@ -315,7 +315,7 @@ export function createWSHandlers(
         : undefined
       dispatch(chatActions.addMessage({
         ...(d.message_id ? { id: d.receipt_key || d.message_id } : {}),
-        role: 'user', content: d.content, source: d.source, images,
+        role: 'user', content: d.content, source: d.source, images, citation: d.citation,
       }))
       dispatch(chatActions.setRunning(true))
     },

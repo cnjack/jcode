@@ -268,13 +268,21 @@ export const api = {
     requestVoid(`/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/open`, 'POST'),
   revealArtifact: (taskId: string, artifactId: string) =>
     requestVoid(`/api/tasks/${encodeURIComponent(taskId)}/artifacts/${encodeURIComponent(artifactId)}/reveal`, 'POST'),
+  sessionSearch: (id: string, query: string, cursor?: string) =>
+    request<import('./types').HistoryPage>(`/api/tasks/${encodeURIComponent(id)}/sources`, {
+      method: 'POST', body: JSON.stringify({ query, cursor }), cache: 'no-store',
+    }),
+  sessionExcerpt: (id: string, ref: { session: string; entry?: number; offset?: number } | { citation: import('./types').Citation }) =>
+    request<import('./types').Excerpt>(`/api/tasks/${encodeURIComponent(id)}/sources`, {
+      method: 'POST', body: JSON.stringify(ref), cache: 'no-store',
+    }),
   deliveryScope: () => request<{ scope: string }>('/api/chat/delivery', { cache: 'no-store' }),
   receipt: (sessionId: string, id: string) =>
     request<{ scope: string; receipt_key?: string; status: 'missing' | 'received'; ready: boolean; steered: boolean }>(
       '/api/chat/receipt?' + new URLSearchParams({ session_id: sessionId, message_id: id }), { cache: 'no-store' },
     ),
   chat: (message: string, mode?: AgentMode, sessionId?: string, images?: ChatImage[],
-    delivery?: { scope: string; message_id: string; steer?: boolean; files?: string[] }) =>
+    delivery?: { scope: string; message_id: string; steer?: boolean; files?: string[]; citation?: import('./types').Citation }) =>
     request<{ status: string; session_id: string; steered?: boolean }>('/api/chat', {
       method: 'POST',
       body: JSON.stringify({

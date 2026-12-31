@@ -40,6 +40,10 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if req.Citation != nil && (receipt == nil || req.Source != "") {
+		historyUnavailable(w)
+		return
+	}
 	if req.Steer {
 		s.offerSupplement(w, r, &req, receipt)
 		return
@@ -101,7 +105,17 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	sessionID, err := s.submitMessageWithOptions(eng, req.Message, modeStr, req.Source, req.SessionID, req.Images, submitMessageOptions{Receipt: receipt, MessageID: req.MessageID})
+	opts := submitMessageOptions{Receipt: receipt, MessageID: req.MessageID}
+	if req.Citation != nil {
+		opts.Excerpt, err = eng.readCitation(r.Context(), req.SessionID, *req.Citation)
+		if err != nil {
+			eng.running.Store(false)
+			historyUnavailable(w)
+			return
+		}
+		receipt.Citation = req.Citation
+	}
+	sessionID, err := s.submitMessageWithOptions(eng, req.Message, modeStr, req.Source, req.SessionID, req.Images, opts)
 	if errors.Is(err, session.ErrMessageAccepted) {
 		writeDeliveryAccepted(w, req.SessionID, false)
 		return
@@ -124,7 +138,7 @@ func (s *Server) offerSupplement(w http.ResponseWriter, r *http.Request, req *ch
 		writeJSON(w, http.StatusConflict, map[string]string{"code": "next_turn", "error": runner.ErrNextTurn.Error()})
 	}
 	eng := s.resolveEngine(req.SessionID)
-	if receipt == nil || eng == nil || len(req.Images) != 0 || len(req.Files) != 0 || req.Source != "" || strings.HasPrefix(strings.TrimSpace(req.Message), "/") {
+	if receipt == nil || eng == nil || req.Citation != nil || len(req.Images) != 0 || len(req.Files) != 0 || req.Source != "" || strings.HasPrefix(strings.TrimSpace(req.Message), "/") {
 		next()
 		return
 	}
@@ -272,6 +286,7 @@ func (s *Server) submitMessage(eng *Engine, message, mode, source, sessionID str
 }
 
 type submitMessageOptions struct {
+	Excerpt      []adk.Message
 	MessageID    string
 	Receipt      *session.MessageReceipt
 	Model        config.ModelRef
@@ -355,6 +370,9 @@ func (s *Server) submitMessageWithOptions(
 		userEvent["message_id"] = opts.MessageID
 		if opts.Receipt != nil {
 			userEvent["receipt_key"] = opts.Receipt.Key
+			if opts.Receipt.Citation != nil {
+				userEvent["citation"] = opts.Receipt.Citation
+			}
 		}
 	} else if source == "" {
 		userEvent["local_echo"] = true
@@ -496,6 +514,7 @@ func (s *Server) submitMessageWithOptions(
 	eng.history = append(eng.history, userMsg)
 	history := make([]adk.Message, len(eng.history))
 	copy(history, eng.history)
+	history = append(history, opts.Excerpt...)
 	agent := eng.agent
 	eventHandler := eng.eventHandler
 	if opts.Agent != nil {
