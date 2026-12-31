@@ -49,16 +49,17 @@ type sessionChangedFile struct {
 }
 
 type boundedChangeOutput struct {
-	bytes.Buffer
+	buf   bytes.Buffer
 	limit int
 }
 
+func (b *boundedChangeOutput) String() string { return b.buf.String() }
 func (b *boundedChangeOutput) Write(p []byte) (int, error) {
-	if len(p) > b.limit-b.Len() {
-		n, _ := b.Buffer.Write(p[:b.limit-b.Len()])
+	if len(p) > b.limit-b.buf.Len() {
+		n, _ := b.buf.Write(p[:b.limit-b.buf.Len()])
 		return n, errors.New("workspace diff exceeds output limit")
 	}
-	return b.Buffer.Write(p)
+	return b.buf.Write(p)
 }
 func changesGit(ctx context.Context, pwd string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-c", "core.fsmonitor=false"}, args...)...)

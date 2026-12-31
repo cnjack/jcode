@@ -204,6 +204,30 @@ describe('composer toolbar', () => {
     expect(screen.queryByRole('button', { name: 'Tools' })).toBeNull()
   })
 
+  it('opens the host worktree picker without changing the active branch', async () => {
+    const open = vi.fn()
+    const host = makeHost({
+      fetchBranches: vi.fn(async () => ({ current: 'main', branches: ['main'] })),
+      worktreePicker: { label: 'Isolate task', open },
+    })
+    renderComposer(host)
+    fireEvent.click(await screen.findByText('main'))
+    fireEvent.click(await screen.findByText('Isolate task'))
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(host.checkoutBranch).not.toHaveBeenCalled()
+    expect(screen.queryByText('Isolate task')).toBeNull()
+  })
+
+  it('keeps isolation available in Add once a conversation replaces the branch picker', () => {
+    const open = vi.fn()
+    const host = makeHost({ hasMessages: true, worktreePicker: { label: 'Isolate task', open } })
+    renderComposer(host)
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Isolate task' }))
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(host.checkoutBranch).not.toHaveBeenCalled()
+  })
+
   it('lets a host replace the desktop workspace and branch row with its own context control', () => {
     const { container } = render(
       <RuntimeProvider runtime={createMockRuntime()}>

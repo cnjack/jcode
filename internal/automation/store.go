@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/cnjack/jcode/internal/config"
+	"github.com/cnjack/jcode/internal/filelock"
 )
 
 const storeVersion = 1
@@ -143,11 +144,11 @@ func (s *Store) persistStateLocked() error {
 // disk-synced view. fn mutates s.defs/s.state in memory; the requested files are
 // then persisted atomically.
 func (s *Store) withLock(persistDefs, persistState bool, fn func() error) error {
-	lock, err := acquireLock(s.lockPath)
+	lock, err := filelock.Acquire(s.lockPath)
 	if err != nil {
 		return fmt.Errorf("lock automation store: %w", err)
 	}
-	defer func() { _ = lock.release() }()
+	defer func() { _ = lock.Release() }()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

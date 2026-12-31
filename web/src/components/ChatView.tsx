@@ -12,7 +12,8 @@
 
 import { AskUserCard, Thread } from 'jcode-ui'
 import { GoalBanner, ChatInput } from 'jcode-ui/product'
-import { useCallback } from 'react'
+import { WorktreePanel } from './WorktreePanel'
+import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAppSelector } from '../app/hooks'
 import { useProductComposerHost } from '../app/composerHost'
@@ -103,7 +104,17 @@ export function ChatView({ readOnly }: ChatViewProps) {
     turnExpandLabel: t('chat.turnShowWork'),
     turnCollapseLabel: t('chat.turnHideWork'),
   }
-  const host = useProductComposerHost()
+  const workspaceKind = useAppSelector((s) => s.session.workspaceKind)
+  const composer = useProductComposerHost()
+  const [worktreeFor, setWorktreeFor] = useState('')
+  const host = useMemo(() => ({
+    ...composer,
+    worktreePicker: taskId && workspaceKind !== 'scratch' && !readOnly
+      ? { label: t('worktree.title'), open: () => setWorktreeFor(taskId) }
+      : undefined,
+  }), [composer, taskId, workspaceKind, readOnly, t])
+  const worktrees = worktreeFor && worktreeFor === taskId
+    ? <WorktreePanel key={`worktrees-${taskId}`} session={taskId} close={() => setWorktreeFor('')} /> : null
   const hasMessages = useAppSelector((s) => s.chat.timeline.length > 0)
   const sessionLoading = useAppSelector((s) => s.chat.sessionLoading)
   const conversationLoadPhase = useAppSelector((s) => s.conversationLoad.phase)
@@ -122,7 +133,6 @@ export function ChatView({ readOnly }: ChatViewProps) {
     return null
   })
   const projectPath = useAppSelector((s) => s.session.projectPath)
-  const workspaceKind = useAppSelector((s) => s.session.workspaceKind)
   const backdropKind = useAppSelector((s) => {
     const provider = s.model.providers.find((candidate) => candidate.id === s.model.providerName)
     const model = provider?.models.find((candidate) => candidate.id === s.model.modelName)
@@ -202,6 +212,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
             (model picker, slash palette) above the welcome hero text. */}
         <div className="welcome-composer z-[2] w-full max-w-4xl px-5">
           <RemoteConnectionNotice />
+          {worktrees}
           <ChatInput host={host} elevated pickerPlacement="bottom" onSent={() => { /* timeline auto-follows */ }} />
         </div>
         {/* Bottom half balances the center */}
@@ -230,6 +241,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
       <div className="chat-content-layer chat-col relative z-[2]">
         <RemoteConnectionNotice />
         <TaskWaits key={`waits-${taskId}`} session={taskId} />
+        {worktrees}
         <TaskActivity key={taskId} session={taskId} />
         {/* Goal pill floats behind the composer; composer sits on top (higher z-index). */}
         <GoalBanner host={host} />

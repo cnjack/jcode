@@ -1,3 +1,4 @@
+import type { ChangeSet, Worktree, WorktreeAction, WorktreePreview } from './worktree'
 // API client for jcode backend — ported from web/src/composables/api.ts.
 import type { Activity, ModelsResponse, AgentMode, CustomAgentInfo, ExecResponse, DiffResponse, WorkspaceInfo, GitBranchesResponse, GitCheckoutResponse, TaskItem, TaskMetaPatch, ProjectInfo, MCPListResponse, MCPServerRequest, MCPLoginStatus, BrowseResponse, SSHListResponse, SkillInfo, SlashCommandInfo, TodoItem, Goal, SessionItem, SessionEntry, FileItem, SetupProvider, SetupModel, ProviderDetail, ProviderAdvanced, ProviderToolPolicy, ImageEndpointConfig, CustomModelDetail, ValidateResult, CatalogModel, ModelStateResponse, ChatImage, AskUserAnswer, AskUserRequestData, ApprovalRequestData, RemoteConnectRequest, RemoteConnectResponse, RemoteListDirResponse, RemoteBindResponse, DockerContainersResponse, UsageStats, TaskStats, TokenUpdateData, ApprovalReviewConfig, ApprovalReviewConfigResponse, ArtifactRecord, ArtifactShareResult, ArtifactShareSummary, SessionActivationResponse, WorkspaceKind } from './types'
 import type { AuthMethod, ProviderAuthBinding, ProviderAuthFlow, ProviderAuthPollResult, ProviderAuthStatus } from './types'
@@ -358,6 +359,13 @@ export const api = {
     const q = taskId ? `?task_id=${encodeURIComponent(taskId)}` : ''
     return request<WorkspaceInfo>(`/api/workspace${q}`)
   },
+  worktrees: (sid: string) => request<WorktreePreview>(`/api/tasks/${encodeURIComponent(sid)}/worktrees`, { cache: 'no-store' }),
+  worktreeAction: (sid: string, action: WorktreeAction) => request<Worktree>(
+    `/api/tasks/${encodeURIComponent(sid)}/worktrees`, { method: 'POST', body: JSON.stringify(action) },
+  ),
+  worktreeChanges: (sid: string, id: string) => request<ChangeSet>(
+    `/api/tasks/${encodeURIComponent(sid)}/worktrees`, { method: 'POST', body: JSON.stringify({ action: 'changes', id }) },
+  ),
   gitBranches: (taskId?: string) => request<GitBranchesResponse>(
     `/api/git/branches${taskId ? `?task_id=${encodeURIComponent(taskId)}` : ''}`,
   ),

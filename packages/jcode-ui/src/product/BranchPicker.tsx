@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CheckIcon,
+  FolderPlusIcon,
   ChevronDownIcon,
   CodeBracketIcon,
   MagnifyingGlassIcon,
@@ -244,6 +245,16 @@ export function BranchPicker({ host, placement = 'top' }: { host: ProductCompose
               </div>
               {error && <div className="px-2 py-1 text-[11px] text-[var(--color-destructive)]">{error}</div>}
               <div className="mt-1 border-t border-[var(--color-border)] pt-1">
+                {host.worktreePicker && !creating && (
+                  <button
+                    type="button"
+                    onClick={() => { reset(); host.worktreePicker?.open() }}
+                    className="flex w-full items-center gap-2 rounded-[var(--radius-md)] px-2 py-1.5 text-left text-xs text-[var(--color-foreground)] hover:bg-[var(--color-muted)]"
+                  >
+                    <FolderPlusIcon className="h-3.5 w-3.5" />
+                    {host.worktreePicker.label}
+                  </button>
+                )}
                 {!creating ? (
                   <button type="button" onClick={startCreate} className="flex w-full items-center gap-2 rounded-[var(--radius-md)] px-2 py-1.5 text-left text-xs text-[var(--color-foreground)] hover:bg-[var(--color-muted)]">
                     <PlusIcon className="h-3.5 w-3.5" />

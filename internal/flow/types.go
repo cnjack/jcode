@@ -58,7 +58,7 @@ type AgentSpec struct {
 	Model     string      `json:"model"`     // "provider/model" override; "" = session default
 	AgentType string      `json:"agentType"` // explore|general|coordinator; "" = explore
 	Schema    interface{} `json:"schema"`    // JSON Schema (as a JS object) → structured output
-	Isolation string      `json:"isolation"` // "worktree" (recognised; isolation is a later phase)
+	Isolation string      `json:"isolation"` // "worktree" gives this step a dedicated local checkout
 }
 
 // AgentResult is what a single agent() call returns. When Schema was set and the

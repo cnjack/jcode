@@ -34,6 +34,7 @@ const (
 // FlowSpawnDeps carry what NewFlowSpawn needs to build and run a subagent. Env and
 // ModelFactory are required.
 type FlowSpawnDeps struct {
+	Worktrees    *FlowWorktrees
 	Env          *Env
 	ModelFactory *internalmodel.ModelFactory
 	Recorder     *session.Recorder
@@ -74,8 +75,22 @@ func NewFlowSpawn(deps FlowSpawnDeps) flow.SpawnFunc {
 			return flow.AgentResult{}, fmt.Errorf("resolve model %q: %w", modelRef, err)
 		}
 		childEnv := deps.Env.CloneForSubagent()
+		if spec.Isolation != "" {
+			if spec.Isolation != "worktree" {
+				return flow.AgentResult{}, fmt.Errorf("unsupported Flow isolation %q", spec.Isolation)
+			}
+			var release func()
+			childEnv, release, err = deps.isolatedEnv(ctx)
+			if err != nil {
+				return flow.AgentResult{}, fmt.Errorf("isolate Flow step: %w", err)
+			}
+			defer release()
+		}
 		agentTools := flowTools(childEnv, profile)
 		instruction := flowAgentSystemPrompt(profile, childEnv.Pwd(), childEnv.Exec.Platform())
+		if spec.Isolation == "worktree" {
+			instruction += "\nThis isolated step only has file tools. Use relative paths inside its checkout. Report changes for review. Do not push or request shell access."
+		}
 		if instructions != "" {
 			instruction += "\n\n## Custom role: " + roleName + "\n" + instructions
 		}
@@ -149,6 +164,13 @@ func NewFlowSpawn(deps FlowSpawnDeps) flow.SpawnFunc {
 // flowTools mirrors the subagent tool set: explore = read-only; general/coordinator
 // also get edit/write/todo.
 func flowTools(env *Env, agentType string) []tool.BaseTool {
+	if _, isolated := env.Exec.(*treeFiles); isolated {
+		isolatedTools := []tool.BaseTool{env.NewReadTool()}
+		if agentType == AgentTypeGeneral || agentType == AgentTypeCoordinator {
+			isolatedTools = append(isolatedTools, env.NewEditTool(), env.NewWriteTool())
+		}
+		return isolatedTools
+	}
 	ts := []tool.BaseTool{
 		env.NewReadTool(),
 		env.NewGrepTool(),

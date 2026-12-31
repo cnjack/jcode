@@ -281,12 +281,8 @@ func (s *Server) takeSessionSnapshot(eng *Engine) {
 	}
 	// Use "git stash create" to get a tree-ish of the current state without
 	// actually stashing. If there are no changes, use HEAD.
-	cmd := exec.CommandContext(s.rootCtx(), "git", "stash", "create")
-	cmd.Dir = eng.pwd
-	cmd.Env = utils.ScrubbedGitEnv()
-	out, err := cmd.Output()
-	snapshot := strings.TrimSpace(string(out))
-	if err != nil || snapshot == "" {
+	snapshot := utils.GitSnapshot(s.rootCtx(), eng.pwd)
+	if snapshot == "" {
 		// No local changes — use HEAD as baseline
 		cmd2 := exec.CommandContext(s.rootCtx(), "git", "rev-parse", "HEAD")
 		cmd2.Dir = eng.pwd

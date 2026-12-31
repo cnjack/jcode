@@ -73,7 +73,7 @@ func ScrubbedGitEnv() []string {
 func gitCommand(pwd string, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	fullArgs := append([]string{"-C", pwd}, args...)
+	fullArgs := append([]string{"--no-optional-locks", "-C", pwd}, args...)
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	cmd.Env = ScrubbedGitEnv()
 	var out bytes.Buffer

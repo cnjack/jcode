@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/cnjack/jcode/internal/config"
+	"github.com/cnjack/jcode/internal/filelock"
 )
 
 // schedulerLockFile is held by the single process that owns periodic firing. It
@@ -79,7 +80,7 @@ func NewScheduler(store *Store, runner Runner) *Scheduler {
 // on process exit, so a crashed owner never deadlocks the election.
 func (s *Scheduler) Run(ctx context.Context) {
 	lockPath := filepath.Join(s.store.dir, schedulerLockFile)
-	lock, ok, err := tryAcquireLock(lockPath)
+	lock, ok, err := filelock.Try(lockPath)
 	if err != nil {
 		config.Logger().Printf("[automation] scheduler lock error, not scheduling: %v", err)
 		return
@@ -88,7 +89,7 @@ func (s *Scheduler) Run(ctx context.Context) {
 		config.Logger().Printf("[automation] another process owns scheduling; periodic runs disabled here")
 		return
 	}
-	defer func() { _ = lock.release() }()
+	defer func() { _ = lock.Release() }()
 	config.Logger().Printf("[automation] scheduler started (owner)")
 
 	// Acquiring the election lock means any prior owner is gone: reconcile runs

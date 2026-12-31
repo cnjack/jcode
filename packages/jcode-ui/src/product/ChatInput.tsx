@@ -38,6 +38,7 @@ import {
   DocumentMagnifyingGlassIcon,
   ViewfinderCircleIcon,
   PlusIcon,
+  FolderPlusIcon,
   PaperClipIcon,
   ClockIcon,
   XMarkIcon,
@@ -1442,6 +1443,13 @@ export function ChatInput({
                         className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs text-[var(--color-foreground)] transition-colors hover:bg-[var(--color-muted)]">
                         <ClockIcon className="h-3.5 w-3.5 shrink-0 text-[var(--color-muted-foreground)]" />
                         <span>{host.historyPicker.label}</span>
+                      </button>
+                    )}
+                    {hasMessages && host.worktreePicker && (
+                      <button type="button" role="menuitem" onClick={() => { setShowAddMenu(false); host.worktreePicker?.open() }}
+                        className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-xs text-[var(--color-foreground)] transition-colors hover:bg-[var(--color-muted)]">
+                        <FolderPlusIcon className="h-3.5 w-3.5 shrink-0 text-[var(--color-muted-foreground)]" />
+                        <span>{host.worktreePicker.label}</span>
                       </button>
                     )}
                     <div className="mx-2 my-1 h-px bg-[var(--color-border)]" aria-hidden="true" />

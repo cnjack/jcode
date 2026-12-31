@@ -97,6 +97,11 @@ func (r *readTool) InvokableRun(ctx context.Context, argumentsInJSON string, opt
 	}
 
 	if stat.IsDir {
+		if lister, ok := r.env.Exec.(interface {
+			ListDirectory(context.Context, string) (string, error)
+		}); ok {
+			return lister.ListDirectory(ctx, input.FilePath)
+		}
 		out, serr, err := ExecReadOnly(
 			ctx, r.env.Exec, fmt.Sprintf("ls -la %s", ShellQuote(input.FilePath)), "", 10*time.Second,
 		)

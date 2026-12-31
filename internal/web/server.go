@@ -489,6 +489,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("GET /api/ask/pending", s.handlePendingAskUser)
 	mux.HandleFunc("GET /api/files", s.handleListFiles)
 	mux.HandleFunc("GET /api/files/content", s.handleReadFile)
+	mux.HandleFunc("GET /api/tasks/{id}/worktrees", s.handleTaskWorktrees)
+	mux.HandleFunc("POST /api/tasks/{id}/worktrees", s.handleTaskWorktrees)
 	mux.HandleFunc("GET /api/tasks/{id}/activity", s.handleActivity)
 	mux.HandleFunc("GET /api/tasks/{id}/activity/{child}", s.handleActivity)
 	mux.HandleFunc("POST /api/tasks/{id}/activity/{child}/stop", s.handleActivity)
@@ -878,7 +880,7 @@ func (s *Server) handleWorkspace(w http.ResponseWriter, r *http.Request) {
 	branchOut, _ := branchCmd.Output()
 	branch := strings.TrimSpace(string(branchOut))
 
-	statusCmd := exec.CommandContext(r.Context(), "git", "status", "--porcelain")
+	statusCmd := exec.CommandContext(r.Context(), "git", "--no-optional-locks", "status", "--porcelain")
 	statusCmd.Dir = pwd
 	statusCmd.Env = utils.ScrubbedGitEnv()
 	statusOut, _ := statusCmd.Output()
