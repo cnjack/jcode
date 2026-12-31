@@ -104,7 +104,7 @@ interface SidebarGroup {
 
 const DAY = 86400000
 
-export function Sidebar() {
+export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}) {
   const { t } = useTranslation()
   const dispatch = useAppDispatch()
   const sessions = useAppSelector((s) => s.session.sessions)
@@ -356,7 +356,10 @@ export function Sidebar() {
       if (ctxRef.current && !ctxRef.current.contains(e.target as Node)) setCtx(null)
     }
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setCtx(null)
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setCtx(null)
+      }
     }
     document.addEventListener('mousedown', onDown)
     document.addEventListener('keydown', onKey)
@@ -371,7 +374,10 @@ export function Sidebar() {
   useEffect(() => {
     if (!deleteDialog) return
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape' && !deleteBusy) setDeleteDialog(null)
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        if (!deleteBusy) setDeleteDialog(null)
+      }
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
@@ -381,10 +387,12 @@ export function Sidebar() {
 
   // Shared with the ⌘N / ⇧⌘O shortcuts in App.tsx (see startNewChat in the store).
   async function newChat() {
+    onNavigate?.()
     await dispatch(startNewChat())
   }
 
   async function openItem(row: SessionRow) {
+    onNavigate?.()
     dispatch(uiActions.setView('chat'))
     // Marking read is metadata bookkeeping — fire-and-forget so it never sits
     // on the resume critical path (an awaited PATCH here delayed the replay
@@ -555,6 +563,7 @@ export function Sidebar() {
   }
 
   async function newTaskInProject(path: string) {
+    onNavigate?.()
     dispatch(uiActions.setView('chat'))
     if (isRemotePath(path)) {
       const meta = parseRemoteLabel(path)
@@ -576,11 +585,12 @@ export function Sidebar() {
         return
       }
     }
-    await newChat()
+    await dispatch(startNewChat())
     setExpanded((prev) => new Set(prev).add(path))
   }
 
   async function newScratchTask() {
+    onNavigate?.()
     dispatch(uiActions.setView('chat'))
     await dispatch(startScratchChat())
     setExpanded((prev) => new Set(prev).add(SCRATCH_GROUP_KEY))
@@ -603,7 +613,7 @@ export function Sidebar() {
           </button>
           <button
             type="button"
-            onClick={() => dispatch(uiActions.setView('automations'))}
+            onClick={() => { onNavigate?.(); dispatch(uiActions.setView('automations')) }}
             className={`sb-nav-row ${activeView === 'automations' ? 'active' : ''}`}
           >
             <SparklesIcon className="sb-nav-ic" />
@@ -611,7 +621,7 @@ export function Sidebar() {
           </button>
           <button
             type="button"
-            onClick={() => dispatch(uiActions.setView('cloud-mobile'))}
+            onClick={() => { onNavigate?.(); dispatch(uiActions.setView('cloud-mobile')) }}
             className={`sb-nav-row ${activeView === 'cloud-mobile' ? 'active' : ''}`}
           >
             <CloudIcon className="sb-nav-ic" />
@@ -757,7 +767,7 @@ export function Sidebar() {
         <ThemeToggle compact />
         <button
           type="button"
-          onClick={() => dispatch(uiActions.setView('settings'))}
+          onClick={() => { onNavigate?.(); dispatch(uiActions.setView('settings')) }}
           className="sb-footer-btn flex h-9 w-9 items-center justify-center rounded-[var(--radius-md)] text-[var(--color-muted-foreground)] transition-colors hover:bg-[var(--color-muted)] hover:text-[var(--color-foreground)]"
           style={activeView === 'settings' ? { backgroundColor: 'var(--color-muted)', color: 'var(--color-foreground)' } : undefined}
           aria-label="Settings"
