@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -136,10 +138,16 @@ func DeleteMCPOAuthToken(serverName string) error {
 // Client construction (shared by LoadMCPTools and MCPManager)
 // ---------------------------------------------------------------------------
 
-// mcpUsesOAuth reports whether a server should be connected via the OAuth
-// transport: either OAuth is explicitly enabled, or a token already exists.
-func mcpUsesOAuth(name string, srv *config.MCPServer) bool {
-	return (srv.OAuth != nil && srv.OAuth.Enabled) || HasMCPOAuthToken(name)
+// MCPAuthBinding scopes a token to the raw service, target, project and
+// authorization. Legacy name-only tokens have no verifiable owner and require
+// a fresh login. Changing startup preferences does not change the binding.
+func MCPAuthBinding(name string, srv *config.MCPServer) string {
+	data, _ := json.Marshal([]any{name, srv.Type, srv.URL, srv.Project, srv.OAuth, srv.Headers})
+	return fmt.Sprintf("mcp-%x", sha256.Sum256(data))
+}
+
+func mcpUsesOAuth(_ string, srv *config.MCPServer) bool {
+	return srv.OAuth != nil && srv.OAuth.Enabled
 }
 
 // mcpTimeout returns the configured request timeout, or 0 to use the library default.
@@ -160,7 +168,7 @@ func mcpOAuthConfig(name string, srv *config.MCPServer) transport.OAuthConfig {
 		ClientSecret:          oa.ClientSecret,
 		RedirectURI:           mcpOAuthRedirectURI,
 		Scopes:                oa.Scopes,
-		TokenStore:            NewMCPTokenStore(name),
+		TokenStore:            NewMCPTokenStore(MCPAuthBinding(name, srv)),
 		PKCEEnabled:           true,
 		AuthServerMetadataURL: oa.AuthServerMetadataURL,
 	}
@@ -196,7 +204,7 @@ func buildMCPClient(name string, srv *config.MCPServer) (*client.Client, error) 
 		}
 		return client.NewSSEMCPClient(srv.URL, opts...)
 	case srv.Command != "" || srv.Type == "stdio":
-		return client.NewStdioMCPClient(srv.Command, srv.Env, srv.Args...)
+		return client.NewClient(transport.NewStdioWithOptions(srv.Command, srv.Env, srv.Args)), nil
 	default:
 		return nil, fmt.Errorf("invalid config: missing url or command")
 	}
@@ -241,15 +249,12 @@ func PerformMCPOAuthLogin(ctx context.Context, name string, srv *config.MCPServe
 		srv.OAuth = &config.MCPOAuthConfig{}
 	}
 
-	oauthCfg := transport.OAuthConfig{
-		ClientID:              srv.OAuth.ClientID,
-		ClientSecret:          srv.OAuth.ClientSecret,
-		RedirectURI:           mcpOAuthRedirectURI,
-		Scopes:                srv.OAuth.Scopes,
-		TokenStore:            NewMCPTokenStore(name),
-		PKCEEnabled:           true,
-		AuthServerMetadataURL: srv.OAuth.AuthServerMetadataURL,
-	}
+	// Do not publish a login until dynamic registration has fixed the final
+	// identity. A concurrent edit can discard this login without touching the
+	// token of any other connection.
+	pending := transport.NewMemoryTokenStore()
+	oauthCfg := mcpOAuthConfig(name, srv)
+	oauthCfg.TokenStore = pending
 	h := transport.NewOAuthHandler(oauthCfg)
 	h.SetBaseURL(srv.URL)
 
@@ -314,6 +319,14 @@ func PerformMCPOAuthLogin(ctx context.Context, name string, srv *config.MCPServe
 	}
 	if sec := h.GetClientSecret(); sec != "" {
 		srv.OAuth.ClientSecret = sec
+	}
+	tok, err := pending.GetToken(ctx)
+	if err != nil {
+		return fmt.Errorf("mcp oauth: read authorization: %w", err)
+	}
+	srv.OAuth.LoginID = rand.Text()
+	if err := NewMCPTokenStore(MCPAuthBinding(name, srv)).SaveToken(ctx, tok); err != nil {
+		return fmt.Errorf("mcp oauth: persist authorization: %w", err)
 	}
 	config.Logger().Printf("[mcp oauth] %q: authorization successful", name)
 	return nil

@@ -649,6 +649,17 @@ export default {
       customModelNamePlaceholder: '표시 이름 (선택)',
     },
     mcp: {
+      connecting: '연결 중',
+      idle: '시작 대기',
+      onDemand: 'MCP 설정에서 수동으로 시작',
+      start: '시작',
+      refresh: '새로 고침',
+      availability: '발견한 도구 {total}개 · 이 세션에서 사용 가능 {available}개',
+      restrictions: {
+        plan: '계획 모드에서는 MCP 도구를 사용할 수 없습니다.',
+        scope: '작업 공간 또는 도구 정책이 사용을 제한합니다.',
+        no_session: '세션을 선택하여 권한을 확인하세요.',
+      },
       title: 'MCP 서버',
       add: '+ 서버 추가',
       addServer: '서버 추가',

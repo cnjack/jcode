@@ -235,10 +235,11 @@ type ConfigUpdatedMsg struct {
 }
 
 type MCPStatusItem struct {
-	Name      string
-	ToolCount int
-	Running   bool
-	ErrMsg    string
+	Connecting, Idle bool
+	Name             string
+	ToolCount        int
+	Running          bool
+	ErrMsg           string
 	// NeedsAuth is true when the server requires OAuth login before its tools
 	// become available (use /mcp to log in).
 	NeedsAuth bool
@@ -439,6 +440,11 @@ var channelActionCh = make(chan ChannelAction, 1)
 func GetChannelActionChannel() <-chan ChannelAction {
 	return channelActionCh
 }
+
+var mcpRefreshCh = make(chan string, 1)
+
+// GetMCPRefreshChannel carries explicit start and retry requests.
+func GetMCPRefreshChannel() <-chan string { return mcpRefreshCh }
 
 // mcpLoginCh carries an MCP server name from the TUI to the main goroutine to
 // start an OAuth login flow.

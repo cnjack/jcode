@@ -11,9 +11,11 @@ import (
 // ToolSearchCounts is the active task's effective progressive-disclosure
 // catalog. MCP tools are a subset of DeferredCount.
 type ToolSearchCounts struct {
-	DirectCount      int `json:"direct_count"`
-	DeferredCount    int `json:"deferred_count"`
-	MCPDeferredCount int `json:"mcp_deferred_count"`
+	MCPNames         map[string][]string `json:"-"`
+	PlanMode         bool                `json:"-"`
+	DirectCount      int                 `json:"direct_count"`
+	DeferredCount    int                 `json:"deferred_count"`
+	MCPDeferredCount int                 `json:"mcp_deferred_count"`
 }
 
 type toolSearchConfigPayload struct {

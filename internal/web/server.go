@@ -129,6 +129,7 @@ type Server struct {
 	// reloadMCP re-establishes MCP connections from the given server map and
 	// swaps in the fresh tool set (the agent is rebuilt by the caller). nil
 	// when MCP hot-reload is unavailable. Returns per-server statuses.
+	mcpRegistry *tools.MCPRegistry
 	reloadMCP   func(servers map[string]*config.MCPServer) ([]tools.MCPStatus, error)
 	mcpReloadMu sync.Mutex // preserves config/catalog publication order across startup and settings reloads
 
@@ -307,6 +308,7 @@ type ServerConfig struct {
 	ApprovalState        *runner.ApprovalState
 	SkillLoader          *skills.Loader
 	FlowLoader           *flow.Loader
+	MCPRegistry          *tools.MCPRegistry
 	ReloadMCP            func(servers map[string]*config.MCPServer) ([]tools.MCPStatus, error) // optional: hot-reload MCP tools
 	InitialMCPStatuses   []tools.MCPStatus                                                     // statuses from the startup MCP load
 	WechatClient         channel.Channel                                                       // optional WeChat channel
@@ -405,6 +407,7 @@ func NewServer(cfg *ServerConfig) *Server {
 		skillLoader:          cfg.SkillLoader,
 		flowLoader:           cfg.FlowLoader,
 		reloadMCP:            cfg.ReloadMCP,
+		mcpRegistry:          cfg.MCPRegistry,
 		mcpStatuses:          make(map[string]tools.MCPStatus),
 		mcpLogins:            make(map[string]*mcpLoginState),
 		wechatClient:         cfg.WechatClient,
@@ -537,6 +540,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("PUT /api/mcp/servers/{name}", s.handleUpdateMCP)
 	mux.HandleFunc("DELETE /api/mcp/servers/{name}", s.handleDeleteMCP)
 	mux.HandleFunc("POST /api/mcp/{name}/toggle", s.handleToggleMCP)
+	mux.HandleFunc("POST /api/mcp/{name}/refresh", s.handleMCPRefresh)
 	mux.HandleFunc("POST /api/mcp/{name}/login", s.handleMCPLogin)
 	mux.HandleFunc("GET /api/mcp/{name}/login/status", s.handleMCPLoginStatus)
 	mux.HandleFunc("GET /api/ssh", s.handleListSSH)

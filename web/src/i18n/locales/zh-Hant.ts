@@ -650,6 +650,17 @@ export default {
       customModelNamePlaceholder: '顯示名稱（選填）',
     },
     mcp: {
+      connecting: '連線中',
+      idle: '待啟動',
+      onDemand: '僅在 MCP 設定中手動啟動',
+      start: '啟動',
+      refresh: '重新整理',
+      availability: '已發現 {total} 個工具 · 本工作階段可用 {available} 個',
+      restrictions: {
+        plan: '計畫模式下無法呼叫 MCP 工具。',
+        scope: '目前的工作區或工具政策限制了存取。',
+        no_session: '選擇工作階段以查看權限。',
+      },
       title: 'MCP 伺服器',
       add: '+ 新增伺服器',
       addServer: '新增伺服器',

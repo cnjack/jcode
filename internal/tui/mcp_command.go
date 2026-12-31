@@ -14,6 +14,20 @@ func (m *Model) handleMCPInput(prompt string, cmds []tea.Cmd) (tea.Model, tea.Cm
 	m.textarea.SetValue("")
 	fields := strings.Fields(prompt)
 
+	if len(fields) >= 2 && fields[1] == "refresh" {
+		if len(fields) < 3 {
+			m.lines = append(m.lines, textLine("  Usage: /mcp refresh <server-name>"))
+		} else {
+			select {
+			case mcpRefreshCh <- strings.Join(fields[2:], " "):
+			default:
+				m.lines = append(m.lines, textLine("  MCP refresh is already pending."))
+			}
+		}
+		m.refreshViewport()
+		return m, tea.Batch(cmds...)
+	}
+
 	// /mcp login <name>
 	if len(fields) >= 2 && fields[1] == "login" {
 		if len(fields) < 3 {
@@ -40,12 +54,16 @@ func (m *Model) handleMCPInput(prompt string, cmds []tea.Cmd) (tea.Model, tea.Cm
 	for _, st := range m.mcpStatuses {
 		var status string
 		switch {
+		case st.Idle:
+			status = "waiting to start → /mcp refresh " + st.Name
+		case st.Connecting:
+			status = "connecting"
 		case st.NeedsAuth:
 			status = "needs login → /mcp login " + st.Name
 		case st.Running:
 			status = fmt.Sprintf("connected · %d tool(s)", st.ToolCount)
 		case st.ErrMsg != "":
-			status = "error: " + st.ErrMsg
+			status = "error: " + st.ErrMsg + " → /mcp refresh " + st.Name
 		default:
 			status = "configured"
 		}

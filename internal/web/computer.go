@@ -322,6 +322,7 @@ func (s *Server) rebuildToolAgents() error {
 		provider, modelName, _, revision := eng.agentBuildSnapshot()
 		ag, err := eng.createAgent(provider, modelName)
 		if err != nil {
+			eng.catalogFailed.Store(true)
 			rebuildErrors = append(rebuildErrors, fmt.Errorf("task %s: %w", eng.taskID, err))
 			eng.rebuildMu.Unlock()
 			continue

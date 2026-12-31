@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -25,6 +27,10 @@ type mcpLoginState struct {
 // mcpServerView is the JSON shape returned for one MCP server in the list and
 // CRUD responses — enough for the management UI's status badges and edit form.
 type mcpServerView struct {
+	OnDemand    bool              `json:"on_demand"`
+	ToolCount   int               `json:"tool_count"`
+	Callable    []string          `json:"callable"`
+	Restriction string            `json:"restriction,omitempty"`
 	Name        string            `json:"name"`
 	Type        string            `json:"type"`
 	URL         string            `json:"url,omitempty"`
@@ -60,6 +66,7 @@ type mcpOAuthReq struct {
 
 // mcpServerReq is the request body for creating/updating an MCP server.
 type mcpServerReq struct {
+	OnDemand      *bool             `json:"on_demand,omitempty"`
 	Name          string            `json:"name"`
 	Type          string            `json:"type"` // local|stdio|http|sse
 	URL           string            `json:"url"`
@@ -79,6 +86,9 @@ func serverFromReq(req *mcpServerReq) (*config.MCPServer, error) {
 	srv := &config.MCPServer{
 		Headers:        cleanHeaders(req.Headers),
 		TimeoutSeconds: req.Timeout,
+	}
+	if req.OnDemand != nil {
+		srv.OnDemand = *req.OnDemand
 	}
 	t := req.Type
 	if t == "local" {
@@ -127,6 +137,22 @@ func mergeMCPServerReq(existing *config.MCPServer, req *mcpServerReq) (*config.M
 	}
 	next.Disabled = existing.Disabled
 	next.Source = existing.Source
+	next.Project = existing.Project
+	if req.OnDemand == nil {
+		next.OnDemand = existing.OnDemand
+	}
+	if existing.URL != next.URL || existing.Type != next.Type {
+		// Masked values belong to the old endpoint. Never copy them across origins.
+		for key, v := range next.Headers {
+			if old := existing.Headers[key]; old != "" && secretValueUnchanged(v, old) {
+				delete(next.Headers, key)
+			}
+		}
+		if next.OAuth != nil && existing.OAuth != nil && secretValueUnchanged(next.OAuth.ClientSecret, existing.OAuth.ClientSecret) {
+			next.OAuth.ClientSecret = ""
+		}
+		return next, nil
+	}
 
 	next.Headers = cleanHeaders(existing.Headers)
 	for key, value := range cleanHeaders(req.Headers) {
@@ -169,6 +195,7 @@ func mergeMCPServerReq(existing *config.MCPServer, req *mcpServerReq) (*config.M
 			next.OAuth.Scopes = append([]string(nil), existing.OAuth.Scopes...)
 		}
 		next.OAuth.AuthServerMetadataURL = existing.OAuth.AuthServerMetadataURL
+		next.OAuth.LoginID = existing.OAuth.LoginID
 	}
 	if oauthReq.RemoveClientSecret {
 		next.OAuth.ClientSecret = ""
@@ -243,23 +270,7 @@ func cloneMCPServers(in map[string]*config.MCPServer) map[string]*config.MCPServ
 	}
 	out := make(map[string]*config.MCPServer, len(in))
 	for name, srv := range in {
-		if srv == nil {
-			out[name] = nil
-			continue
-		}
-		cp := *srv
-		cp.Args = append([]string(nil), srv.Args...)
-		cp.Env = append([]string(nil), srv.Env...)
-		if srv.Headers != nil {
-			cp.Headers = make(map[string]string, len(srv.Headers))
-			for k, v := range srv.Headers {
-				cp.Headers[k] = v
-			}
-		}
-		if srv.OAuth != nil {
-			cp.OAuth = cloneMCPOAuth(srv.OAuth)
-		}
-		out[name] = &cp
+		out[name] = srv.Clone()
 	}
 	return out
 }
@@ -273,11 +284,54 @@ func cloneMCPOAuth(in *config.MCPOAuthConfig) *config.MCPOAuthConfig {
 	return &cp
 }
 
-func cloneMCPServer(srv *config.MCPServer) *config.MCPServer {
-	if srv == nil {
-		return nil
+func cloneMCPServer(srv *config.MCPServer) *config.MCPServer { return srv.Clone() }
+
+// WatchMCP serializes completion notifications with config reloads. Notifications
+// only mark the catalog dirty; a queued event can never restore an old snapshot.
+func (s *Server) WatchMCP(ctx context.Context) {
+	if s.mcpRegistry == nil {
+		return
 	}
-	return cloneMCPServers(map[string]*config.MCPServer{"server": srv})["server"]
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.mcpRegistry.Changes():
+			if ctx.Err() != nil {
+				return
+			}
+			if err := s.reloadMCPAndRebuild(); err != nil {
+				config.Logger().Printf("[mcp] refresh agents: %v", err)
+			}
+			if s.wsBroker != nil {
+				s.wsBroker.Broadcast(WSEvent{Type: "mcp_changed"})
+			}
+		}
+	}
+}
+
+func (s *Server) handleMCPRefresh(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	if s.mcpRegistry == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "MCP connections unavailable"})
+		return
+	}
+	s.mcpReloadMu.Lock()
+	err := s.mcpRegistry.Refresh(name)
+	if err == nil {
+		s.mu.Lock()
+		if s.mcpStatuses == nil {
+			s.mcpStatuses = make(map[string]tools.MCPStatus)
+		}
+		s.mcpStatuses[name] = tools.MCPStatus{Name: name, Connecting: true}
+		s.mu.Unlock()
+	}
+	s.mcpReloadMu.Unlock()
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
 }
 
 // ReloadMCPInBackground connects configured MCP servers without blocking web
@@ -304,12 +358,13 @@ func (s *Server) ReloadMCPInBackground() {
 // background task holding executable endpoints from the previous MCP catalog.
 func (s *Server) reloadMCPAndRebuild() error {
 	// Reload publishes process-wide MCP tools before rebuilding live agents. Keep
-	// the entire snapshot -> catalog -> status -> agent sequence ordered so a
+	// the entire snapshot -> catalog -> agent -> status sequence ordered so a
 	// slow startup reload cannot finish after a newer Settings reload and restore
 	// tools that the user has already revoked.
 	s.mcpReloadMu.Lock()
 	defer s.mcpReloadMu.Unlock()
 
+	var statuses []tools.MCPStatus
 	if s.reloadMCP != nil {
 		s.cfgMu.Lock()
 		var servers map[string]*config.MCPServer
@@ -317,10 +372,16 @@ func (s *Server) reloadMCPAndRebuild() error {
 			servers = cloneMCPServers(s.cfg.MCPServers)
 		}
 		s.cfgMu.Unlock()
-		statuses, err := s.reloadMCP(servers)
+		var err error
+		statuses, err = s.reloadMCP(servers)
 		if err != nil {
 			return errors.New(redactMCPConfigSecrets(err.Error(), servers))
 		}
+	}
+	// Announce availability only after the next request will use the new
+	// catalog. Discovery runs outside the publication critical section.
+	err := s.rebuildToolAgents()
+	if s.reloadMCP != nil {
 		s.mu.Lock()
 		s.mcpStatuses = make(map[string]tools.MCPStatus, len(statuses))
 		for _, st := range statuses {
@@ -328,25 +389,23 @@ func (s *Server) reloadMCPAndRebuild() error {
 		}
 		s.mu.Unlock()
 	}
-	s.mu.RLock()
-	needsSetup := s.needsSetup
-	s.mu.RUnlock()
-	if !needsSetup {
-		return s.rebuildToolAgents()
-	}
-	return nil
+	return err
 }
 
 // mcpServerStatus derives the UI status string for a server from its config and
 // last-known connection status.
-func (s *Server) mcpServerStatus(name string, srv *config.MCPServer) (status, errMsg string) {
+func mcpServerStatus(snapshot map[string]tools.MCPStatus, name string, srv *config.MCPServer) (status, errMsg string) {
 	if srv.Disabled {
 		return "disabled", ""
 	}
-	st, ok := s.mcpStatuses[name]
+	st, ok := snapshot[name]
 	switch {
 	case !ok:
 		return "configured", ""
+	case st.Idle:
+		return "idle", ""
+	case st.Connecting:
+		return "connecting", ""
 	case st.NeedsAuth:
 		return "needs_auth", ""
 	case st.Running:
@@ -367,19 +426,40 @@ func (s *Server) handleListMCP(w http.ResponseWriter, r *http.Request) {
 	s.cfgMu.Unlock()
 
 	s.mu.RLock()
-	defer s.mu.RUnlock()
+	snapshot := maps.Clone(s.mcpStatuses)
+	s.mu.RUnlock()
+	var counts ToolSearchCounts
+	if eng := s.resolveEngine(r.URL.Query().Get("task_id")); eng != nil && eng.toolSearchStats != nil && !eng.catalogFailed.Load() {
+		counts = eng.toolSearchStats()
+	}
 	servers := make(map[string]mcpServerView)
 	for name, srv := range configured {
 		if srv == nil {
 			continue
 		}
-		status, errMsg := s.mcpServerStatus(name, srv)
+		status, errMsg := mcpServerStatus(snapshot, name, srv)
 		errMsg = redactMCPServerSecrets(errMsg, srv)
 		scope := srv.Source
 		if scope == "" {
 			scope = "global"
 		}
+		count := snapshot[name].ToolCount
+		callable := []string{}
+		reason := ""
+		if status == "connected" && count > 0 {
+			callable = append(callable, counts.MCPNames[name]...)
+			sort.Strings(callable)
+			switch {
+			case counts.PlanMode:
+				reason = "plan"
+			case counts.MCPNames == nil:
+				reason = "no_session"
+			case len(callable) < count:
+				reason = "scope"
+			}
+		}
 		servers[name] = mcpServerView{
+			OnDemand: srv.OnDemand, ToolCount: count, Callable: callable, Restriction: reason,
 			Name:        name,
 			Type:        srv.Type,
 			URL:         srv.URL,
@@ -391,7 +471,7 @@ func (s *Server) handleListMCP(w http.ResponseWriter, r *http.Request) {
 			Enabled:     !srv.Disabled,
 			OAuth:       srv.OAuth != nil && srv.OAuth.Enabled,
 			OAuthConfig: safeMCPOAuthView(srv.OAuth),
-			HasAuth:     tools.HasMCPOAuthToken(name),
+			HasAuth:     tools.HasMCPOAuthToken(tools.MCPAuthBinding(name, srv)),
 			Status:      status,
 			Error:       errMsg,
 			Scope:       scope,
@@ -516,7 +596,7 @@ func (s *Server) handleDeleteMCP(w http.ResponseWriter, r *http.Request) {
 	delete(s.mcpLogins, name)
 	s.mu.Unlock()
 
-	_ = tools.DeleteMCPOAuthToken(name)
+	_ = tools.DeleteMCPOAuthToken(tools.MCPAuthBinding(name, previous[name]))
 	if err := s.reloadMCPAndRebuild(); err != nil {
 		config.Logger().Printf("[web] mcp delete reload failed: %v", err)
 	}
@@ -630,10 +710,7 @@ func (s *Server) runMCPLogin(name string) {
 		s.setMCPLogin(name, "error", "server not found")
 		return
 	}
-	startedOAuth := cloneMCPOAuth(srv.OAuth)
-	if startedOAuth == nil {
-		startedOAuth = &config.MCPOAuthConfig{}
-	}
+	started := srv.Clone()
 
 	err := tools.PerformMCPOAuthLogin(ctx, name, srv, func(authURL string) {
 		s.mu.Lock()
@@ -655,43 +732,27 @@ func (s *Server) runMCPLogin(name string) {
 		return
 	}
 
-	// Merge only values learned by the OAuth exchange into the latest live
-	// server. The user may have edited transport/scopes while the browser flow was
-	// open; those newer fields must not be replaced by the login's old snapshot.
+	// Bind the login to exactly the settings that opened the browser.
 	s.cfgMu.Lock()
-	var saveErr error
 	var live *config.MCPServer
 	if s.cfg != nil {
 		live = s.cfg.MCPServers[name]
 	}
-	if live == nil {
+	if !reflect.DeepEqual(live, started) {
 		s.cfgMu.Unlock()
-		_ = tools.DeleteMCPOAuthToken(name)
-		s.setMCPLogin(name, "error", "server was removed during OAuth login")
+		_ = tools.DeleteMCPOAuthToken(tools.MCPAuthBinding(name, srv))
+		s.setMCPLogin(name, "error", "server changed during OAuth login; sign in again")
 		return
 	}
-	previousOAuth := cloneMCPOAuth(live.OAuth)
-	if live.OAuth == nil {
-		live.OAuth = &config.MCPOAuthConfig{}
-	}
-	if srv.OAuth != nil {
-		live.OAuth.Enabled = srv.OAuth.Enabled
-		// Dynamic registration may learn credentials while the browser is open.
-		// Publish them only if the corresponding live value is still empty and
-		// therefore was not edited by the user after this flow started.
-		if startedOAuth.ClientID == "" && live.OAuth.ClientID == "" && srv.OAuth.ClientID != "" {
-			live.OAuth.ClientID = srv.OAuth.ClientID
-		}
-		if startedOAuth.ClientSecret == "" && live.OAuth.ClientSecret == "" && srv.OAuth.ClientSecret != "" {
-			live.OAuth.ClientSecret = srv.OAuth.ClientSecret
-		}
-	}
+	previousOAuth := live.OAuth
+	live.OAuth = srv.OAuth
+	var saveErr error
 	if saveErr = config.SaveConfig(s.cfg); saveErr != nil {
 		live.OAuth = previousOAuth
 	}
 	s.cfgMu.Unlock()
 	if saveErr != nil {
-		_ = tools.DeleteMCPOAuthToken(name)
+		_ = tools.DeleteMCPOAuthToken(tools.MCPAuthBinding(name, srv))
 		s.setMCPLogin(name, "error", "failed to save OAuth configuration")
 		config.Logger().Printf("[web] mcp login %q: save config failed: %v", name, saveErr)
 		return

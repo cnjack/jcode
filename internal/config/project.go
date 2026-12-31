@@ -322,6 +322,11 @@ func ApplyProjectOverlay(cfg *Config, pwd string) {
 		} else {
 			MergeMCPServers(cfg, mcpServers)
 		}
+		for _, srv := range cfg.MCPServers {
+			if srv != nil && srv.Source == "project" {
+				srv.Project = pwd
+			}
+		}
 	}
 
 	// Environment variables have the highest precedence — applied last so they
@@ -388,6 +393,15 @@ func filterDangerousEnv(env []string) []string {
 // via the map-merge in mergeProjectFields) get their full definition from the
 // project config, gated behind JCODE_MCP_TRUST_PROJECT=1.
 func mergeMCPServer(base, overlay *MCPServer) {
+	if overlay == nil {
+		return
+	}
+	if overlay.Source == "project" && (len(overlay.Args)+len(overlay.Env)+len(overlay.Headers) > 0) {
+		base.Source = "project"
+	}
+	if overlay.OnDemand {
+		base.OnDemand = true
+	}
 	// Command and URL are intentionally NOT merged for existing servers.
 	if len(overlay.Args) > 0 {
 		base.Args = overlay.Args

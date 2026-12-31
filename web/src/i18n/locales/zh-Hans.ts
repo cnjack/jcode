@@ -743,6 +743,17 @@ export default {
       switchModel: '切换模型',
     },
     mcp: {
+      connecting: '连接中',
+      idle: '待启动',
+      onDemand: '仅从 MCP 设置手动启动',
+      start: '启动',
+      refresh: '刷新',
+      availability: '已发现 {total} 个工具 · 本会话可调用 {available} 个',
+      restrictions: {
+        plan: '计划模式下无法调用 MCP 工具。',
+        scope: '当前工作区或工具策略限制了访问。',
+        no_session: '选择会话后可查看调用权限。',
+      },
       title: 'MCP 服务器',
       add: '+ 添加服务器',
       addServer: '添加服务器',

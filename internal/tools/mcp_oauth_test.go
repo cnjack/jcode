@@ -107,3 +107,35 @@ func TestPerformMCPOAuthLoginManualFallback(t *testing.T) {
 		t.Fatalf("expected ErrOAuthNeedsClientID, got %v", err)
 	}
 }
+
+func TestMCPAuthBindingDoesNotFollowAnAliasOrReplacement(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	cfg := &config.MCPServer{Type: "http", URL: "https://example.test/mcp", OAuth: &config.MCPOAuthConfig{Enabled: true, LoginID: "account-one", ClientID: "client"}}
+	key := MCPAuthBinding("a/b", cfg)
+	if err := NewMCPTokenStore(key).SaveToken(t.Context(), &transport.Token{AccessToken: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if !HasMCPOAuthToken(key) {
+		t.Fatal("missing authorization")
+	}
+	if HasMCPOAuthToken(MCPAuthBinding("a_b", cfg)) {
+		t.Fatal("sanitized names shared tokens")
+	}
+	for _, replace := range []func(*config.MCPServer){
+		func(s *config.MCPServer) { s.Project = "/another" },
+		func(s *config.MCPServer) { s.URL += "/other" },
+		func(s *config.MCPServer) { s.OAuth.ClientID = "new" },
+		func(s *config.MCPServer) { s.OAuth.LoginID = "account-two" },
+	} {
+		next := cfg.Clone()
+		replace(next)
+		if _, err := mcpOAuthConfig("a/b", next).TokenStore.GetToken(t.Context()); !errors.Is(err, transport.ErrNoToken) {
+			t.Fatalf("reused token after edit: %v", err)
+		}
+	}
+	cfg.OnDemand = true
+	if !HasMCPOAuthToken(MCPAuthBinding("a/b", cfg)) {
+		t.Fatal("startup preference invalidated account")
+	}
+}

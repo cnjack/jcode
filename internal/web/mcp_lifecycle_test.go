@@ -334,3 +334,43 @@ func TestMCPLoginStatusSnapshotsConcurrentUpdates(t *testing.T) {
 	}
 	<-writerDone
 }
+
+func TestMCPListWaitsForInstalledCatalog(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", t.TempDir())
+	gate, building := make(chan struct{}), make(chan struct{})
+	eng := &Engine{taskID: "active", createAgent: func(_, _ string) (*adk.ChatModelAgent, error) {
+		close(building)
+		<-gate
+		return new(adk.ChatModelAgent), nil
+	}, toolSearchStats: func() ToolSearchCounts {
+		return ToolSearchCounts{MCPNames: map[string][]string{"fast": {"ready_tool"}}}
+	}}
+	s := &Server{Engine: eng, tasks: map[string]*Engine{"active": eng}, cfg: &config.Config{MCPServers: map[string]*config.MCPServer{"fast": {Type: "http"}}}, mcpStatuses: map[string]tools.MCPStatus{"fast": {Connecting: true}}, reloadMCP: func(map[string]*config.MCPServer) ([]tools.MCPStatus, error) {
+		return []tools.MCPStatus{{Name: "fast", ToolCount: 1, Running: true}}, nil
+	}}
+	done := make(chan error, 1)
+	go func() { done <- s.reloadMCPAndRebuild() }()
+	list := func() string {
+		w := httptest.NewRecorder()
+		s.handleListMCP(w, httptest.NewRequest("GET", "/api/mcp?task_id=active", nil))
+		return w.Body.String()
+	}
+	<-building
+	early := list()
+	close(gate)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(early, "ready_tool") || !strings.Contains(early, "connecting") || !strings.Contains(list(), "ready_tool") {
+		t.Fatalf("inconsistent readiness early=%s late=%s", early, list())
+	}
+}
+
+func TestMCPReplaceEndpointDropsMaskedSecrets(t *testing.T) {
+	previous := &config.MCPServer{Type: "http", URL: "https://first.test", Headers: map[string]string{"Authorization": "old-secret"}, OAuth: &config.MCPOAuthConfig{Enabled: true, ClientSecret: "oauth-secret", LoginID: "login-one"}}
+	next, err := mergeMCPServerReq(previous, &mcpServerReq{Type: "http", URL: "https://second.test", Headers: maskedMCPHeaders(previous.Headers), OAuth: &mcpOAuthReq{Enabled: true, ClientSecret: maskSecret(previous.OAuth.ClientSecret)}})
+	if err != nil || len(next.Headers) > 0 || next.OAuth.LoginID != "" || next.OAuth.ClientSecret != "" {
+		t.Fatal("credentials followed an endpoint edit", err)
+	}
+}
