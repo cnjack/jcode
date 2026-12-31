@@ -4,6 +4,7 @@
  */
 
 import { memo, useMemo } from 'react'
+import { FileToolError } from './fileError.js'
 import type { ToolRendererProps } from 'jcode-ui-core/adapters'
 import { truncate } from './terminal.js'
 
@@ -13,13 +14,16 @@ interface Section {
 }
 
 export const DiffRenderer = memo(function DiffRenderer({
-  name,
   args,
   output,
   error,
   status,
 }: ToolRendererProps) {
-  const { sections } = useMemo(() => buildDiff(name, args), [name, args])
+  const { sections } = useMemo(() => buildDiff(args), [args])
+
+  if (error || status === 'error') {
+    return <FileToolError message={error || output || 'File operation failed.'} />
+  }
 
   if (sections.length > 0) {
     return (
@@ -40,7 +44,7 @@ export const DiffRenderer = memo(function DiffRenderer({
             )}
           </tbody>
         </table>
-        {output && !error && (
+        {output && (
           <div
             className="px-3 py-1 font-mono text-[10px]"
             style={{ color: 'var(--jcode-color-muted-foreground)' }}
@@ -52,16 +56,6 @@ export const DiffRenderer = memo(function DiffRenderer({
     )
   }
 
-  if (error) {
-    return (
-      <div
-        className="px-3 py-2 font-mono text-xs whitespace-pre-wrap"
-        style={{ color: 'var(--jcode-color-destructive, var(--jcode-color-error-fg))' }}
-      >
-        {error}
-      </div>
-    )
-  }
   if (status === 'running') {
     return (
       <div className="animate-pulse px-3 py-3 text-xs" style={{ color: 'var(--jcode-color-muted-foreground)' }}>
@@ -76,10 +70,10 @@ export const DiffRenderer = memo(function DiffRenderer({
   )
 })
 
-function buildDiff(name: string, args: string): { sections: Section[] } {
+function buildDiff(args: string): { sections: Section[] } {
   try {
     const parsed = JSON.parse(args)
-    if (name === 'multi_edit' && Array.isArray(parsed.edits)) {
+    if (Array.isArray(parsed.edits) && parsed.edits.length > 0) {
       const sections: Section[] = []
       for (const edit of parsed.edits as Array<{ old_string?: string; new_string?: string }>) {
         if (edit.old_string) sections.push({ type: 'del', lines: edit.old_string.split('\n') })

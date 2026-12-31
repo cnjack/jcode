@@ -619,3 +619,46 @@ describe('ActivityGroup approval receipts', () => {
     expect(screen.getAllByText('Allowed')).toHaveLength(2)
   })
 })
+
+describe('file tool receipts', () => {
+  it.each(['edit', 'multi_edit', 'write'])('shows a conflict instead of the proposed %s contents', (name) => {
+    const tool = executeTool({
+      name,
+      displayInfo: undefined,
+      args: JSON.stringify({
+        file_path: 'two.txt',
+        old_string: 'OLD',
+        new_string: 'PROPOSED',
+        content: 'PROPOSED',
+        edits: [{ old_string: 'OLD', new_string: 'PROPOSED' }],
+      }),
+      approval: approval({ resolved: true, approved: true }),
+      status: 'error',
+      errorCode: 'file_conflict',
+      error: 'Re-read two.txt before retrying.',
+    })
+    const { container, rerender } = render(<ToolCallCard tool={tool} />)
+    expect(screen.getByText('Conflict')).toBeTruthy()
+    expect(screen.queryByText('Allowed')).toBeNull()
+    expect(container.querySelector('.jcode-toolcall__diff')).toBeNull()
+    fireEvent.click(screen.getByRole('button'))
+    expect(screen.getByText(tool.error!)).toBeTruthy()
+    expect(screen.queryByText('PROPOSED')).toBeNull()
+    rerender(<ToolRowHeader tool={tool} />)
+    expect(screen.getByText('Conflict')).toBeTruthy()
+    expect(screen.queryByText('Allowed')).toBeNull()
+  })
+
+  it('renders successful multi-edit arguments from the edit tool', () => {
+    const tool = executeTool({
+      name: 'edit', displayInfo: undefined,
+      args: JSON.stringify({ file_path: 'two.txt', edits: [
+        { old_string: 'A', new_string: 'First' }, { old_string: 'B', new_string: 'Second' },
+      ] }),
+    })
+    render(<ToolCallCard tool={tool} />)
+    fireEvent.click(screen.getByRole('button'))
+    expect(screen.getByText('First')).toBeTruthy()
+    expect(screen.getByText('Second')).toBeTruthy()
+  })
+})

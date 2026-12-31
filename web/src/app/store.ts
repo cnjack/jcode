@@ -370,6 +370,7 @@ function applyReplayToolResult(tool: ToolCall, e: SessionEntry, artifactsByID: M
     tool.meta = { ...(tool.meta || {}), duration_ms: e.duration_ms }
   }
   if (tool.name !== 'generate_image') {
+    tool.errorCode = e.error_code
     tool.status = e.error ? 'error' : 'done'
     return
   }
