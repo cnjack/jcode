@@ -1584,6 +1584,7 @@ export default {
     pairingDenied: '已拒绝配对：{label}',
     pairingReviewHint: '浏览器或手机发起配对后，请在这里核对客户端，并直接在 Desktop 中批准或拒绝。',
     noPairingRequests: '当前没有待审核的配对请求。',
+    pairingRecordsUnavailable: '无法刷新配对记录，请检查云端连接。',
     noPairingRecords: '目前还没有客户端请求过审批。',
     revoke: '撤销授权',
     revokeConfirm: '撤销 {label} 的授权？其缓存密钥会立即失效，之后必须重新配对。',

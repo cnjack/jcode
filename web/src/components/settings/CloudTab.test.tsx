@@ -6,6 +6,9 @@ import { CloudTab } from './CloudTab'
 const mocks = vi.hoisted(() => ({
   openUrl: vi.fn<() => Promise<void>>(),
   cloudLogin: vi.fn(),
+  cloudStatus: vi.fn(),
+  cloudPairings: vi.fn(),
+  revoke: vi.fn(),
 }))
 
 vi.mock('../../lib/useDesktop', () => ({
@@ -18,7 +21,11 @@ vi.mock('../../lib/api', async (importOriginal) => {
     ...actual,
     api: {
       ...actual.api,
-      cloudStatus: vi.fn().mockResolvedValue({ logged_in: false }),
+      cloudStatus: mocks.cloudStatus,
+      cloudPairings: mocks.cloudPairings,
+      cloudRevokePairing: mocks.revoke,
+      cloudConfigSync: vi.fn().mockResolvedValue(null),
+      cloudConfigSyncRequests: vi.fn().mockResolvedValue({ requests: [], devices: [] }),
       cloudSync: vi.fn().mockResolvedValue({ sync_default: false }),
       cloudLoginStatus: vi.fn().mockResolvedValue({ state: 'idle' }),
       cloudLogin: mocks.cloudLogin,
@@ -29,6 +36,7 @@ vi.mock('../../lib/api', async (importOriginal) => {
 beforeEach(async () => {
   cleanup()
   vi.clearAllMocks()
+  mocks.cloudStatus.mockResolvedValue({ logged_in: false })
   mocks.openUrl.mockResolvedValue()
   mocks.cloudLogin.mockResolvedValue({
     user_code: 'ABCD-EFGH',
@@ -52,5 +60,44 @@ describe('CloudTab login', () => {
     const fallback = screen.getByRole('button', { name: 'https://cloud.example.com/device' })
     fireEvent.click(fallback)
     await waitFor(() => expect(mocks.openUrl).toHaveBeenCalledTimes(2))
+  })
+})
+
+
+describe('CloudTab approval history', () => {
+  const row = { id: 'edge-1', label: 'Test browser', created_at: '2027-01-01T00:01:00Z', status: 'approved' }
+  beforeEach(() => {
+    mocks.cloudStatus.mockResolvedValue({ logged_in: true, state: 'online' })
+    mocks.cloudPairings.mockResolvedValue({ pairings: [row] })
+  })
+
+  it('shows the approved client on reopen and revokes only after confirmation', async () => {
+    mocks.revoke.mockResolvedValue({ pairings: [{ ...row, status: 'revoked' }] })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    try {
+      const first = render(<CloudTab />)
+      await screen.findByText('Test browser')
+      first.unmount()
+      render(<CloudTab />)
+      const revoke = await screen.findByRole('button', { name: 'Revoke' })
+      fireEvent.click(revoke)
+      expect(mocks.revoke).not.toHaveBeenCalled()
+      fireEvent.click(revoke)
+      await screen.findByText(/^Revoked/)
+      expect(mocks.revoke).toHaveBeenCalledWith('edge-1')
+      expect(screen.queryByRole('button', { name: 'Revoke' })).toBeNull()
+    } finally {
+      confirm.mockRestore()
+    }
+  })
+
+  it('distinguishes unavailable history from an empty list', async () => {
+    mocks.cloudPairings.mockRejectedValueOnce(new Error('unavailable'))
+    render(<CloudTab />)
+    const alert = await screen.findByRole('alert')
+    expect(screen.queryByText('No clients have requested approval yet.')).toBeNull()
+    fireEvent.click(alert.querySelector('button')!)
+    await screen.findByText('Test browser')
+    expect(screen.queryByRole('alert')).toBeNull()
   })
 })

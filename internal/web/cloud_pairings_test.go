@@ -93,3 +93,61 @@ func TestCloudPairingApproveDeny(t *testing.T) {
 		t.Fatalf("nil supervisor approve: status=%d, want 503", rec.Code)
 	}
 }
+
+func TestRevokeLastPairingReturnsRemoteControlOnly(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, tc := range []struct {
+		name       string
+		kept, fail bool
+	}{
+		{"last", false, false}, {"retained client", true, false}, {"rejected", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeCloudSupervisor{pairings: []cloud.Pairing{{ID: "browser", Status: "revoked"}}}
+			if tc.kept {
+				f.pairings = append(f.pairings, cloud.Pairing{ID: "phone", Status: "approved"})
+			}
+			if tc.fail {
+				f.pairingErr = cloud.ErrUnknownPairing
+			}
+			s := &Server{cloudSupervisor: f}
+			owner := strings.Repeat("ab", 32)
+			observer := strings.Repeat("cd", 32)
+			var epoch string
+			for _, sid := range []string{"remote", "local"} {
+				v, _, err := s.controls.change(sid, owner, "", controlAction{Action: "join", Relay: sid == "remote"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if sid == "remote" {
+					epoch = v.Epoch
+				} else {
+					if _, _, err := s.controls.change(sid, observer, v.Epoch, controlAction{Action: "request", Relay: true}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/cloud/pairings/browser/revoke", nil)
+			req.SetPathValue("id", "browser")
+			rec := httptest.NewRecorder()
+			s.handleCloudPairingRevoke(rec, req)
+			if (rec.Code == http.StatusOK) == tc.fail || len(f.revoked) != 1 || f.revoked[0] != "browser" {
+				t.Fatalf("revoke: %d", rec.Code)
+			}
+			lost := !tc.kept && !tc.fail
+			remote, _, _ := s.controls.change("remote", owner, "", controlAction{Action: "status"})
+			local, _, _ := s.controls.change("local", owner, "", controlAction{Action: "status"})
+			if (remote.State == "expired") != lost || local.State != "controller" || (local.RequestID == "") != lost {
+				t.Fatalf("remote=%s local=%s request=%t", remote.State, local.State, local.RequestID != "")
+			}
+			if lost {
+				if _, _, err := s.controls.change("remote", owner, epoch, controlAction{Action: "renew"}); err == nil {
+					t.Fatal("old lease renewed")
+				}
+				if _, _, err := s.controls.change("remote", observer, remote.Epoch, controlAction{Action: "recover"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}

@@ -102,6 +102,8 @@ export function CloudTab({ heading = true }: { heading?: boolean } = {}) {
 
   // Pairing requests are reviewed here in the desktop UI.
   const [pairings, setPairings] = useState<CloudPairingRecord[]>([])
+  const pairingRevision = useRef(0)
+  const [recordsUnavailable, setRecordsUnavailable] = useState(false)
   const [pairingBusy, setPairingBusy] = useState<string | null>(null)
   const [logoutBusy, setLogoutBusy] = useState(false)
   const [syncDefault, setSyncDefault] = useState<boolean | null>(null)
@@ -125,13 +127,15 @@ export function CloudTab({ heading = true }: { heading?: boolean } = {}) {
   }, [])
 
   const refresh = useCallback(async () => {
+    // A refresh started before a decision must not restore an old approval.
+    const revision = pairingRevision.current
     let st: CloudStatusResponse | null
     try {
       st = await api.cloudStatus()
     } catch {
       st = null
     }
-    if (!mounted.current) return
+    if (!mounted.current || revision !== pairingRevision.current) return
     setStatus(st)
     setStatusLoading(false)
     if (!st?.logged_in) {
@@ -143,8 +147,12 @@ export function CloudTab({ heading = true }: { heading?: boolean } = {}) {
     }
     await Promise.all([
       api.cloudPairings().then((pr) => {
-        if (mounted.current) setPairings(pr.pairings)
-      }).catch(() => {}),
+        if (!mounted.current || revision !== pairingRevision.current) return
+        setRecordsUnavailable(false)
+        setPairings(pr.pairings)
+      }).catch(() => {
+        if (mounted.current && revision === pairingRevision.current) setRecordsUnavailable(true)
+      }),
       api.cloudConfigSync().then((value) => {
         if (mounted.current) setConfigSync(value)
       }).catch(() => {}),
@@ -345,6 +353,8 @@ export function CloudTab({ heading = true }: { heading?: boolean } = {}) {
     setActionError(null)
     try {
       const pr = approve ? await api.cloudApprovePairing(id) : await api.cloudDenyPairing(id)
+      pairingRevision.current++
+      setRecordsUnavailable(false)
       setPairings(pr.pairings)
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err))
@@ -359,6 +369,8 @@ export function CloudTab({ heading = true }: { heading?: boolean } = {}) {
     setActionError(null)
     try {
       const pr = await api.cloudRevokePairing(id)
+      pairingRevision.current++
+      setRecordsUnavailable(false)
       setPairings(pr.pairings)
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err))
@@ -375,6 +387,7 @@ export function CloudTab({ heading = true }: { heading?: boolean } = {}) {
     try {
       const previousCloudURL = status?.cloud_url
       setStatus(forget ? await api.cloudForget() : await api.cloudLogout())
+      pairingRevision.current++
       setPairings([])
       setLoginPanel(null)
       setLoginCloudURL(previousCloudURL || DEFAULT_CLOUD_URL)
@@ -595,6 +608,14 @@ export function CloudTab({ heading = true }: { heading?: boolean } = {}) {
             {t('cloud.pairingReviewHint')}
           </div>
 
+          {recordsUnavailable && (
+            <div role="alert" className={ROW}>
+              <span>{t('cloud.pairingRecordsUnavailable')}</span>
+              <button type="button" className={`${BTN_SECONDARY} ${BTN_SM}`} onClick={() => void refresh()}>
+                {t('cloud.retry')}
+              </button>
+            </div>
+          )}
           {pairings.length > 0 && (
             <div className="space-y-1.5">
               <div className="text-[12px] font-medium text-[var(--color-foreground)]">{t('cloud.pairingRecords')}</div>
@@ -645,7 +666,7 @@ export function CloudTab({ heading = true }: { heading?: boolean } = {}) {
             </div>
           )}
 
-          {pairings.length === 0 && <div className={ROW}>{t('cloud.noPairingRecords')}</div>}
+          {!recordsUnavailable && pairings.length === 0 && <div className={ROW}>{t('cloud.noPairingRecords')}</div>}
 
           {/* Logout. */}
           <div className="flex justify-end gap-2">
