@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionActivationResponse, SessionEntry } from '../lib/types'
+import { i18n } from '../i18n'
 import { api } from '../lib/api'
 import {
   cancelConversationLoad,
@@ -116,6 +117,47 @@ describe('conversation loading state', () => {
     expect(store.getState().chat.timeline[0]).toMatchObject({
       kind: 'message', data: { role: 'user', content: 'atomic history' },
     })
+  })
+
+  it('preserves the empty folder notice from preparation through focus of the same chat', async () => {
+    mockFollowUpAPIs()
+    vi.spyOn(api, 'session').mockResolvedValue(history('saved message'))
+    vi.spyOn(api, 'activateSession').mockImplementation(async (request) => ({
+      ...activation('recorded', '/scratch', !!request.focus),
+      workspace_kind: 'scratch' as const,
+      scratch_recreated: !request.focus,
+    }))
+
+    await store.dispatch(openConversation({ uuid: 'recorded', project: '/scratch', workspaceKind: 'scratch' }))
+
+    expect(store.getState().conversationLoad.phase).toBe('idle')
+    expect(store.getState().session.currentSessionId).toBe('recorded')
+    expect(store.getState().chat.timeline).toMatchObject([
+      { kind: 'message', data: { role: 'user', content: 'saved message' } },
+      { kind: 'message', data: { role: 'system', level: 'notice', content: i18n.t('workspace.scratchRecreated') } },
+    ])
+  })
+
+  it.each(['history', 'focus'])('retains a missing-folder notice through a failed %s attempt', async (failure) => {
+    mockFollowUpAPIs()
+    const session = vi.spyOn(api, 'session').mockResolvedValue(history('saved message'))
+    if (failure === 'history') session.mockRejectedValueOnce(new Error('history unavailable'))
+    const response = { ...activation('retry', '/scratch', false), workspace_kind: 'scratch' as const }
+    const activate = vi.spyOn(api, 'activateSession')
+      .mockResolvedValueOnce({ ...response, scratch_recreated: true })
+      .mockImplementation(async (request) => ({ ...response, focused: !!request.focus }))
+    if (failure === 'focus') activate.mockRejectedValueOnce(new Error('focus unavailable'))
+
+    await store.dispatch(openConversation({ uuid: 'retry', project: '/scratch', workspaceKind: 'scratch' }))
+    const { phase, requestId } = store.getState().conversationLoad
+    expect(phase).toBe('error')
+    expect(store.getState().chat.timeline).toHaveLength(0)
+    await store.dispatch(continueConversationLoad({ requestId }))
+    expect(store.getState().conversationLoad.phase).toBe('idle')
+    expect(store.getState().chat.timeline).toMatchObject([
+      { kind: 'message', data: { role: 'user', content: 'saved message' } },
+      { kind: 'message', data: { role: 'system', level: 'notice', content: i18n.t('workspace.scratchRecreated') } },
+    ])
   })
 
   it('binds an authenticated SSH connection directly to the requested session', async () => {

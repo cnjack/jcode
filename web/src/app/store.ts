@@ -2169,6 +2169,7 @@ let activeConversationLoad: {
   requestId: string
   targetId: string
   controller: AbortController
+  scratchRecreated?: boolean
   /** Ephemeral only: preserve an explicitly submitted credential across the
    * host-key confirmation round trip without putting secrets in Redux. */
   credentials?: ConversationRemoteCredentials
@@ -2435,6 +2436,9 @@ async function commitConversation(
 
   dispatch(chatActions.clearChat())
   dispatch(chatActions.setTimeline(timeline))
+  if (response.scratch_recreated && response.workspace_kind === 'scratch') {
+    dispatch(chatActions.addMessage({ role: 'system', level: 'notice', content: i18n.t('workspace.scratchRecreated') }))
+  }
   const resumedId = response.session_id || target.uuid
   dispatch(sessionActions.setCurrentSession(resumedId))
   dispatch(sessionActions.setProjectPath(response.project || response.workspace_key || target.project || response.pwd))
@@ -2496,6 +2500,9 @@ async function resumeConversationEnvironment(
       deadline.dispose()
     }
     if (!isConversationLoadCurrent(getState, requestId)) return
+    // A retry reuses this load request but the folder already exists. Keep
+    // its one-time notice until the requested transcript can be committed.
+    if (response.scratch_recreated && response.session_id === active.targetId) active.scratchRecreated = true
     dispatch(conversationLoadActions.setPhase({
       requestId,
       phase: 'loading',
@@ -2529,7 +2536,10 @@ async function resumeConversationEnvironment(
       focusDeadline.dispose()
     }
     if (!isConversationLoadCurrent(getState, requestId)) return
-    await commitConversation(requestId, target, response, history, dispatch, getState)
+    await commitConversation(requestId, target, {
+      ...response,
+      scratch_recreated: response.scratch_recreated || (response.session_id === active.targetId && active.scratchRecreated),
+    }, history, dispatch, getState)
   } catch (error) {
     if (isAbortError(error) || !isConversationLoadCurrent(getState, requestId)) return
     const prompt = remoteHostKeyPrompt(error)
@@ -2728,14 +2738,13 @@ export const continueConversationLoad = createAsyncThunk(
     const target = state.conversationLoad.target
     const confirmedFingerprint = input.acceptHostKey ? state.conversationLoad.hostKey?.fingerprint : undefined
     if (!activeConversationLoad || activeConversationLoad.requestId !== input.requestId || activeConversationLoad.controller.signal.aborted) {
-      const retainedCredentials = activeConversationLoad?.requestId === input.requestId
-        ? activeConversationLoad.credentials
-        : undefined
+      const retained = activeConversationLoad?.requestId === input.requestId ? activeConversationLoad : undefined
       activeConversationLoad = {
         requestId: input.requestId,
         targetId: target.uuid,
         controller: new AbortController(),
-        credentials: retainedCredentials,
+        credentials: retained?.credentials,
+        scratchRecreated: retained?.scratchRecreated,
       }
     }
     if (state.conversationLoad.historyStatus === 'error') {

@@ -49,7 +49,7 @@ import { outbox } from './app/outbox'
 import { loadSession, loadSessions, loadTasks } from './app/store'
 import { bridgeWS } from './app/wsBridge'
 import { useChatRuntime } from './app/runtime'
-import { selectShowSessionChrome } from './app/selectors'
+import { selectPreviewingConversation, selectShowSessionChrome } from './app/selectors'
 import {
   coldDesktopFreshTarget,
   initializePageBootState,
@@ -409,6 +409,7 @@ function Shell({ activeView }: { activeView: 'chat' | 'automations' | 'cloud-mob
   const isRunning = useAppSelector((s) => s.chat.isRunning)
   const wsConnected = useAppSelector((s) => s.session.wsConnected)
   const showSessionChrome = useAppSelector(selectShowSessionChrome)
+  const previewingConversation = useAppSelector(selectPreviewingConversation)
 
   // Panel state — a right panel (files/changes/plan/artifacts) and a
   // bottom panel (terminal) that can be open simultaneously.
@@ -574,7 +575,8 @@ function Shell({ activeView }: { activeView: 'chat' | 'automations' | 'cloud-mob
               breathing room; its left corners are fully rounded because the
               sidebar is outside the card. */}
           <main className="workspace-main relative flex min-h-0 min-w-0 flex-1 flex-col">
-            <SessionControlBar key={sessionId} id={sessionId} visible={activeView === 'chat'} />
+            <SessionControlBar key={sessionId} id={sessionId}
+              visible={activeView === 'chat' && !previewingConversation} desktop={isTauri} />
             {activeView === 'chat' && <ChatView />}
             {activeView === 'automations' && (
               <AutomationsView onOpenRun={openRun} onOpenConversation={openAutomationConversation} />

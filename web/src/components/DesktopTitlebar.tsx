@@ -32,6 +32,7 @@ import {
 } from '../lib/useDesktop'
 import { useCloudSessionSync } from './CloudSyncToggle'
 import { TopBar } from './TopBar'
+import { DesktopControlStatus } from './SessionControlBar'
 
 type PanelType = 'plan' | 'files' | 'changes' | 'artifacts' | 'terminal'
 type OutlineIcon = ComponentType<SVGProps<SVGSVGElement>>
@@ -128,6 +129,7 @@ export function DesktopTitlebar(props: Props) {
       />
 
       <div className="pointer-events-auto ml-auto flex shrink-0 items-center gap-1">
+        <DesktopControlStatus id={currentSessionId} />
         <WorkspaceOpenMenu projectPath={activeProject} />
         <TopBar embedded {...props} />
       </div>

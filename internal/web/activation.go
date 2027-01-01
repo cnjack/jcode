@@ -97,20 +97,21 @@ func parseConversationTarget(project string) (conversationTarget, error) {
 }
 
 type activationResult struct {
-	Status        string                `json:"status"`
-	SessionID     string                `json:"session_id"`
-	Kind          conversationKind      `json:"kind"`
-	Pwd           string                `json:"pwd"`
-	Project       string                `json:"project"`
-	WorkspaceKey  string                `json:"workspace_key"`
-	WorkspaceKind session.WorkspaceKind `json:"workspace_kind"`
-	Provider      string                `json:"provider,omitempty"`
-	Model         string                `json:"model,omitempty"`
-	Agent         string                `json:"agent,omitempty"`
-	Mode          string                `json:"mode"`
-	Running       bool                  `json:"running"`
-	Activated     bool                  `json:"activated"`
-	Focused       bool                  `json:"focused"`
+	Status           string                `json:"status"`
+	SessionID        string                `json:"session_id"`
+	Kind             conversationKind      `json:"kind"`
+	Pwd              string                `json:"pwd"`
+	Project          string                `json:"project"`
+	WorkspaceKey     string                `json:"workspace_key"`
+	WorkspaceKind    session.WorkspaceKind `json:"workspace_kind"`
+	Provider         string                `json:"provider,omitempty"`
+	Model            string                `json:"model,omitempty"`
+	Agent            string                `json:"agent,omitempty"`
+	Mode             string                `json:"mode"`
+	Running          bool                  `json:"running"`
+	Activated        bool                  `json:"activated"`
+	Focused          bool                  `json:"focused"`
+	ScratchRecreated bool                  `json:"scratch_recreated,omitempty"`
 }
 
 // effectiveSessionWorkspaceKind repairs the legacy automation-run classification
@@ -329,7 +330,20 @@ func (s *Server) ensureConversationLocked(
 		}
 	}
 	if workspaceKind == session.WorkspaceScratch {
-		if err := managedworkspace.ValidateScratchPath(project); err != nil {
+		err := managedworkspace.ValidateScratchPath(project)
+		// Only trust the workspace recorded in a successfully loaded scratch
+		// session. Never mkdir for a client-supplied path or a normal project.
+		if meta != nil && meta.WorkspaceKind == session.WorkspaceScratch && errors.Is(err, os.ErrNotExist) {
+			var recreated bool
+			recreated, err = managedworkspace.RestoreScratch(meta.Project)
+			if recreated && err == nil {
+				if s.pendingScratchRestores == nil {
+					s.pendingScratchRestores = make(map[string]string)
+				}
+				s.pendingScratchRestores[sessionID] = project
+			}
+		}
+		if err != nil {
 			cleanupScratch()
 			return activationResult{}, fmt.Errorf("%w: %v", errInvalidConversationTarget, err)
 		}
@@ -346,11 +360,21 @@ func (s *Server) ensureConversationLocked(
 		}
 	}
 
+	// Never roll back a restored folder on error. A factory may already
+	// have written files there before failing.
+	snapshot := func(eng *Engine, activated bool) activationResult {
+		result := activationSnapshot(eng, target.kind, activated)
+		if path, ok := s.pendingScratchRestores[sessionID]; ok {
+			result.ScratchRecreated = path == project && workspaceKind == session.WorkspaceScratch
+			delete(s.pendingScratchRestores, sessionID)
+		}
+		return result
+	}
 	if old != nil {
 		liveErr := validateLiveConversation(ctx, old, target)
 		switch {
 		case liveErr == nil:
-			return activationSnapshot(old, target.kind, false), nil
+			return snapshot(old, false), nil
 		case old.running.Load():
 			return activationResult{}, fmt.Errorf("%w: %s: %v", errConversationBusy, sessionID, liveErr)
 		case meta == nil:
@@ -376,7 +400,7 @@ func (s *Server) ensureConversationLocked(
 	if sessionID == "" {
 		s.stampCloudSync(eng.taskID, source, true)
 	}
-	return activationSnapshot(eng, target.kind, true), nil
+	return snapshot(eng, true), nil
 }
 
 func (s *Server) assembleConversationEngine(
@@ -557,7 +581,7 @@ func hydrateConversationEngine(
 		for i, item := range state.Todos {
 			items[i] = tools.TodoItem{ID: item.ID, Title: item.Title, Status: tools.TodoStatus(item.Status)}
 		}
-		eng.todoStore.Update(items)
+		eng.todoStore.Restore(items)
 	}
 	if eng.env != nil && eng.env.GoalStore != nil {
 		eng.env.GoalStore.RestoreFromSnapshot(state.Goal)

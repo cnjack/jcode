@@ -1736,6 +1736,8 @@ export default {
   },
 
   workspace: {
+    resizeSidebar: 'サイドバーの幅を変更',
+    scratchRecreated: 'チャットのフォルダが見つからないため、空のフォルダを作成しました。履歴は残っていますが、元のファイルは復元されていません。',
     none: 'ワークスペースなし',
     noProject: 'チャット',
     workWithoutProject: 'チャット',

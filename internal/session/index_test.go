@@ -203,3 +203,22 @@ func TestConcurrentIndexWritesNoLostUpdate(t *testing.T) {
 		t.Fatalf("lost updates: got %d sessions, want %d (concurrent addToIndex without serialization)", len(metas), n)
 	}
 }
+
+func TestHasRecordingTracksResumedIDBeforeAppend(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	rec, err := NewRecorder(t.TempDir(), "provider", "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.RecordUser("first")
+	id := rec.UUID()
+	rec.Close()
+	rec.SetUUID(id)
+	if !rec.HasRecording() {
+		t.Fatal("closed journal treated as an unused draft on resume")
+	}
+	rec.SetUUID("new-chat-without-history")
+	if rec.HasRecording() {
+		t.Fatal("new conversation inherited another journal's state")
+	}
+}

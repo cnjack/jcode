@@ -156,6 +156,8 @@ export function ChatView({ readOnly }: ChatViewProps) {
     ? t('workspace.noProject')
     : projectName(projectPath) || 'jcode'
 
+  if (!readOnly && conversationLoadPhase !== 'idle') return <ConversationLoadingView />
+
   if (readOnly || observing) {
     return (
       <div className="chat-panel flex min-h-0 flex-1 flex-col" data-observing={observing || undefined}>
@@ -174,8 +176,6 @@ export function ChatView({ readOnly }: ChatViewProps) {
       </div>
     )
   }
-
-  if (conversationLoadPhase !== 'idle') return <ConversationLoadingView />
 
   // Resume in flight: swap to a skeleton the instant the click lands, so the
   // switch feels immediate instead of blank-until-ready (the old flow showed

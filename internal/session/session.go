@@ -829,6 +829,7 @@ func (r *Recorder) SetUUID(id string) {
 	// Only mark as resuming if the session file already exists on disk.
 	// For brand-new sessions with a client-provided UUID, we still want
 	// title generation on the first user message.
+	r.resuming = false
 	dir, err := config.SessionsDir()
 	if err == nil {
 		filePath := filepath.Join(dir, id+".json")
@@ -850,7 +851,9 @@ func (r *Recorder) SetUUID(id string) {
 func (r *Recorder) HasRecording() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.file != nil
+	// A resumed journal already exists even before its lazy append handle
+	// opens. Treating it as a blank draft lets navigation delete its workspace.
+	return r.file != nil || r.resuming
 }
 
 // RecordUser appends a user message entry.

@@ -41,12 +41,22 @@ func NewTodoStore() *TodoStore {
 
 // Update replaces the entire todo list (full-replacement semantics).
 func (s *TodoStore) Update(items []TodoItem) {
+	s.replace(items, true)
+}
+
+// Restore hydrates the in-memory list without writing an identical snapshot
+// into the session journal each time a saved conversation is opened.
+func (s *TodoStore) Restore(items []TodoItem) {
+	s.replace(items, false)
+}
+
+func (s *TodoStore) replace(items []TodoItem, notify bool) {
 	s.mu.Lock()
 	s.items = make([]TodoItem, len(items))
 	copy(s.items, items)
 	cb := s.OnUpdate
 	s.mu.Unlock()
-	if cb != nil {
+	if notify && cb != nil {
 		snapshot := make([]TodoItem, len(items))
 		copy(snapshot, items)
 		cb(snapshot)

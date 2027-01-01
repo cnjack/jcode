@@ -5,7 +5,31 @@ import { sessionControls as controls, type ControlAction } from '../lib/sessionC
 import { outbox } from '../app/outbox'
 import { useAppSelector } from '../app/hooks'
 
-export function SessionControlBar({ id, visible }: { id: string; visible: boolean }) {
+// Keep handoff requests, replay gaps and recovery actions in the full bar.
+// Only the normal controller status belongs in the desktop title row.
+function compactControl(id: string) {
+  const view = controls.view(id)
+  return controls.available() && view?.state === 'controller' && !view.request_id && !controls.gap(id)
+    ? view : undefined
+}
+
+export function DesktopControlStatus({ id }: { id: string }) {
+  const { t } = useTranslation()
+  useSyncExternalStore(controls.subscribe, controls.version)
+  const view = compactControl(id)
+  if (!view) return null
+  const last = controls.activity(id)
+  const details = [view.host, view.directory, last && new Date(last).toLocaleTimeString()].filter(Boolean).join(' · ')
+  return (
+    <span data-session-control data-control={view.state} title={details} aria-label={t('handoff.title')}
+      className="pointer-events-auto flex shrink-0 items-center gap-1.5 px-1 text-xs text-[var(--color-muted-foreground)]">
+      <ComputerDesktopIcon className="h-3.5 w-3.5" />
+      {t('handoff.you')}
+    </span>
+  )
+}
+
+export function SessionControlBar({ id, visible, desktop }: { id: string; visible: boolean; desktop?: boolean }) {
   const { t } = useTranslation()
   const connected = useAppSelector(s => s.session.wsConnected)
   useSyncExternalStore(controls.subscribe, controls.version)
@@ -41,7 +65,7 @@ export function SessionControlBar({ id, visible }: { id: string; visible: boolea
     const timer = setTimeout(() => void controls.refresh(id), Math.max(1000, next - Date.now() + 200))
     return () => clearTimeout(timer)
   }, [view, id, state])
-  if (!visible || !id) return null
+  if (!visible || !id || (desktop && compactControl(id))) return null
   const button = (action: ControlAction, primary = false) => (
     <button type="button" disabled={controls.isBusy(id)} onClick={() => void controls.refresh(id, action)}
       className={'rounded-[var(--radius-md)] border border-[var(--color-border)] px-3 py-1.5 font-medium disabled:opacity-60 ' +

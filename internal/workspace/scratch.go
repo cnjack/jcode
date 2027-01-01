@@ -78,23 +78,16 @@ func ValidateScratchPath(path string) error {
 	if resolved, resolveErr := filepath.EvalSymlinks(root); resolveErr == nil {
 		root = resolved
 	}
-	if resolved, resolveErr := filepath.EvalSymlinks(abs); resolveErr == nil {
-		abs = resolved
+	if resolved, resolveErr := filepath.EvalSymlinks(filepath.Dir(abs)); resolveErr == nil {
+		abs = filepath.Join(resolved, filepath.Base(abs))
 	}
 	rel, err := filepath.Rel(root, abs)
 	if err != nil || rel == "." || filepath.Dir(rel) != "." {
 		return fmt.Errorf("scratch workspace is outside the managed root")
 	}
 	name := filepath.Base(rel)
-	if len(name) < len("2006-01-02-1") {
-		return fmt.Errorf("scratch workspace has an invalid managed name")
-	}
-	if _, err := time.Parse("2006-01-02", name[:10]); err != nil || name[10] != '-' {
-		return fmt.Errorf("scratch workspace has an invalid managed date")
-	}
-	seq, err := strconv.Atoi(name[11:])
-	if err != nil || seq < 1 {
-		return fmt.Errorf("scratch workspace has an invalid managed sequence")
+	if err := validateScratchName(name, false); err != nil {
+		return err
 	}
 	info, err := os.Lstat(abs)
 	if err != nil {
@@ -104,4 +97,47 @@ func ValidateScratchPath(path string) error {
 		return fmt.Errorf("scratch workspace is not a real directory")
 	}
 	return nil
+}
+
+func validateScratchName(name string, canonical bool) error {
+	if len(name) < len("2006-01-02-1") {
+		return fmt.Errorf("scratch workspace has an invalid managed name")
+	}
+	if _, err := time.Parse("2006-01-02", name[:10]); err != nil || name[10] != '-' {
+		return fmt.Errorf("scratch workspace has an invalid managed date")
+	}
+	seq, err := strconv.Atoi(name[11:])
+	if err != nil || seq < 1 || (canonical && fmt.Sprintf("%03d", seq) != name[11:]) {
+		return fmt.Errorf("scratch workspace has an invalid managed sequence")
+	}
+	return nil
+}
+
+// RestoreScratch only recreates the empty working directory of a recorded
+// scratch chat. It never relocates a session or restores deleted files.
+func RestoreScratch(path string) (bool, error) {
+	root := ScratchRoot()
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || filepath.Dir(path) != root {
+		return false, fmt.Errorf("scratch workspace is outside the managed root")
+	}
+	name := filepath.Base(path)
+	// Require the exact format produced by CreateScratch for new directories.
+	if err := validateScratchName(name, true); err != nil {
+		return false, err
+	}
+	if err := os.Mkdir(root, privateWorkspaceDirMode); err != nil && !os.IsExist(err) {
+		return false, fmt.Errorf("restore scratch root: %w", err)
+	}
+	info, err := os.Lstat(root)
+	if err != nil {
+		return false, fmt.Errorf("stat scratch root: %w", err)
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("scratch root is not a real directory")
+	}
+	err = os.Mkdir(path, privateWorkspaceDirMode)
+	if err != nil && !os.IsExist(err) {
+		return false, fmt.Errorf("restore scratch workspace: %w", err)
+	}
+	return err == nil, ValidateScratchPath(path)
 }
