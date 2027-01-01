@@ -1488,6 +1488,7 @@ export default {
     pairingDenied: '已拒絕配對：{label}',
     pairingReviewHint: '瀏覽器或手機發起配對後，請在此核對用戶端，並直接在 Desktop 中批准或拒絕。',
     noPairingRequests: '目前沒有待審核的配對請求。',
+    pairingRecordsUnavailable: '無法重新整理配對記錄，請檢查雲端連線。',
     noPairingRecords: '目前尚無用戶端要求審批。',
     revoke: '撤銷授權',
     revokeConfirm: '撤銷 {label} 的授權？其快取金鑰會立即失效，之後必須重新配對。',

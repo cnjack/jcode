@@ -1494,6 +1494,7 @@ export default {
     pairingDenied: 'ペアリングを拒否しました：{label}',
     pairingReviewHint: 'ブラウザまたはモバイルからのペアリング要求をここで確認し、Desktop で承認または拒否してください。',
     noPairingRequests: '確認待ちのペアリング要求はありません。',
+    pairingRecordsUnavailable: 'ペアリング履歴を更新できません。クラウド接続を確認してください。',
     noPairingRecords: '承認を要求したクライアントはまだありません。',
     revoke: '取り消す',
     revokeConfirm: '{label} の承認を取り消しますか？キャッシュ済みキーは無効になり、再ペアリングが必要です。',

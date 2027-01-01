@@ -1493,6 +1493,7 @@ export default {
     pairingDenied: '페어링 거부됨: {label}',
     pairingReviewHint: '브라우저 또는 모바일의 페어링 요청을 여기에서 확인한 뒤 Desktop에서 승인하거나 거부하세요.',
     noPairingRequests: '검토 대기 중인 페어링 요청이 없습니다.',
+    pairingRecordsUnavailable: '페어링 기록을 새로 고칠 수 없습니다. 클라우드 연결을 확인하세요.',
     noPairingRecords: '승인을 요청한 클라이언트가 아직 없습니다.',
     revoke: '승인 취소',
     revokeConfirm: '{label}의 승인을 취소할까요? 캐시된 키가 무효화되어 다시 페어링해야 합니다.',

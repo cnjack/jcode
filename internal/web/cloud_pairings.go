@@ -122,5 +122,22 @@ func (s *Server) handleCloudPairingRevoke(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
+	// A relay lease is tab-scoped, not a pairing ID. Retain it when another
+	// approved client remains. When none remain, don't make Desktop wait for
+	// the old remote lease to time out.
+	hasApproved := false
+	for _, record := range resp.Pairings {
+		if record.Status == "approved" {
+			hasApproved = true
+			break
+		}
+	}
+	if !hasApproved {
+		for _, sid := range s.controls.expireRelay() {
+			if s.wsBroker != nil {
+				s.wsBroker.Broadcast(WSEvent{Type: "control_changed", TaskID: sid})
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, resp)
 }

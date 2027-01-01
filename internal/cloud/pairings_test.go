@@ -87,3 +87,44 @@ func TestPairingEndpoints(t *testing.T) {
 		t.Fatalf("deny respond body = %+v, want approve=false and no wrap", gotRespond)
 	}
 }
+
+func TestDesktopPairingRecords(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, legacy := range []bool{false, true} {
+		name := "history"
+		if legacy {
+			name = "pending-only server"
+		}
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/internal/v1/device/pairings" || r.Header.Get("Authorization") != "Bearer fixture" {
+					http.NotFound(w, r)
+					return
+				}
+				q := r.URL.Query()
+				switch {
+				case q.Get("history") == "1" && !legacy:
+					_ = json.NewEncoder(w).Encode(map[string]any{"history": true, "pairings": []Pairing{{ID: "browser", Status: "approved"}, {ID: "past", Status: "revoked"}}})
+				case q.Get("status") == "approved":
+					_ = json.NewEncoder(w).Encode(map[string]any{"pairings": []Pairing{{ID: "browser", Status: "approved"}}})
+				default:
+					// The pending request resolved during a legacy two-read snapshot.
+					_ = json.NewEncoder(w).Encode(map[string]any{"pairings": []Pairing{{ID: "browser", Status: "pending"}, {ID: "waiting", Status: "pending"}}})
+				}
+			}))
+			defer srv.Close()
+			c := &Connector{client: NewClient(srv.URL), token: "fixture"}
+			got, err := c.PairingRecords(t.Context())
+			if err != nil || len(got) != 2 {
+				t.Fatalf("records: %+v %v", got, err)
+			}
+			seen := map[string]string{}
+			for _, v := range got {
+				seen[v.ID] = v.Status
+			}
+			if seen["browser"] != "approved" || (!legacy && seen["past"] != "revoked") || (legacy && seen["waiting"] != "pending") {
+				t.Fatalf("records: %v", seen)
+			}
+		})
+	}
+}

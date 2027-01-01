@@ -1608,6 +1608,7 @@ export default {
     pairingDenied: 'Pairing denied: {label}',
     pairingReviewHint: 'Pairing requests from browsers and mobile devices appear here. Review the client, then approve or deny it in Desktop.',
     noPairingRequests: 'No pairing requests are waiting for review.',
+    pairingRecordsUnavailable: 'Could not refresh paired clients. Check your cloud connection.',
     noPairingRecords: 'No clients have requested approval yet.',
     revoke: 'Revoke',
     revokeConfirm: 'Revoke {label}? Its cached key will stop working and it must pair again.',

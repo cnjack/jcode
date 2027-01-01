@@ -28,19 +28,41 @@ type Pairing struct {
 }
 
 // ListPairings queries pairing requests, optionally filtered by status
-// (empty = all): GET /internal/v1/device/pairings[?status=pending].
+// An empty filter requests the desktop audit trail. A bare GET is pending-only.
 func (c *Client) ListPairings(ctx context.Context, token, status string) ([]Pairing, error) {
 	path := "/internal/v1/device/pairings"
-	if status != "" {
+	if status == "" {
+		path += "?history=1"
+	} else {
 		path += "?status=" + url.QueryEscape(status)
 	}
 	var out struct {
+		History  bool      `json:"history"`
 		Pairings []Pairing `json:"pairings"`
 	}
 	if _, err := c.get(ctx, path, token, &out); err != nil {
 		return nil, err
 	}
-	return out.Pairings, nil
+	if status != "" || out.History {
+		return out.Pairings, nil
+	}
+	// Older servers ignore history=1. They return pending rows only. Keep the
+	// revoke action available during mixed-version upgrades, even if a request
+	// was approved between the two reads.
+	approved, err := c.ListPairings(ctx, token, "approved")
+	if err != nil {
+		return nil, fmt.Errorf("list approved pairings: %w", err)
+	}
+	seen := make(map[string]bool, len(approved))
+	for _, record := range approved {
+		seen[record.ID] = true
+	}
+	for _, record := range out.Pairings {
+		if !seen[record.ID] {
+			approved = append(approved, record)
+		}
+	}
+	return approved, nil
 }
 
 // GetPairing fetches one pairing request (including the requester pubkey):

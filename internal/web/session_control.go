@@ -38,10 +38,12 @@ type sessionLease struct {
 	pending             *controlRequest
 	denied              string
 	writers             int
+	relay               bool
 }
 
 type controlRequest struct {
 	client, label, id string
+	relay             bool
 	until             time.Time
 }
 
@@ -95,10 +97,33 @@ var (
 	errControlBusy    = errors.New("a session action is still in progress, try again after it finishes")
 )
 
-func (l *sessionLease) assign(client, label string, now time.Time) {
-	l.owner, l.label, l.epoch = client, label, rand.Text()
+func (l *sessionLease) assign(client, label string, relay bool, now time.Time) {
+	l.owner, l.label, l.epoch, l.relay = client, label, rand.Text(), relay
 	l.until = now.Add(leaseDuration)
 	l.denied, l.pending = "", nil
+}
+
+// expireRelay removes only remote ownership and incoming remote requests.
+// Called after the last approved pairing is gone. Keep the epoch for explicit
+// local recovery and leave in-flight writers to finish with their usual guard.
+func (b *controlBook) expireRelay() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.clock()
+	var changed []string
+	for sid, l := range b.entries {
+		switch {
+		case l.relay && now.Before(l.until):
+			l.until = now
+			l.pending = nil
+		case l.pending != nil && l.pending.relay:
+			l.pending = nil
+		default:
+			continue
+		}
+		changed = append(changed, sid)
+	}
+	return changed
 }
 
 // change serializes decisions with entry into and exit from writes. No I/O
@@ -131,7 +156,7 @@ func (b *controlBook) change(sid, client, epoch string, cmd controlAction) (cont
 	switch cmd.Action {
 	case "join":
 		if l.owner == "" {
-			l.assign(client, controlLabel(cmd.Relay), now)
+			l.assign(client, controlLabel(cmd.Relay), cmd.Relay, now)
 			changed = true
 		}
 	case "status":
@@ -144,7 +169,7 @@ func (b *controlBook) change(sid, client, epoch string, cmd controlAction) (cont
 		if !current || mine || l.pending != nil {
 			return view, false, errControlChanged
 		}
-		l.pending = &controlRequest{client: client, label: controlLabel(cmd.Relay), id: rand.Text(), until: now.Add(requestDuration)}
+		l.pending = &controlRequest{client: client, relay: cmd.Relay, label: controlLabel(cmd.Relay), id: rand.Text(), until: now.Add(requestDuration)}
 		l.denied = ""
 		changed = true
 	case "allow", "deny":
@@ -156,7 +181,7 @@ func (b *controlBook) change(sid, client, epoch string, cmd controlAction) (cont
 			if l.writers > 0 {
 				return view, false, errControlBusy
 			}
-			l.assign(p.client, p.label, now)
+			l.assign(p.client, p.label, p.relay, now)
 		} else {
 			l.denied, l.pending = p.client, nil
 		}
@@ -168,7 +193,7 @@ func (b *controlBook) change(sid, client, epoch string, cmd controlAction) (cont
 		if l.writers > 0 {
 			return view, false, errControlBusy
 		}
-		l.assign(client, controlLabel(cmd.Relay), now)
+		l.assign(client, controlLabel(cmd.Relay), cmd.Relay, now)
 		changed = true
 	default:
 		return view, false, errControlChanged
