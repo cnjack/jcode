@@ -3,18 +3,17 @@
    it today but stylelint rightly flags it.
 
    jcode-ui ≥0.2 is scoped: its tokens live under [data-jcode-ui] as --jcode-*
-   and no longer leak to :root. Import order matters:
-   1. tailwindcss     — utilities for the app chrome
-   2. styles.css      — scoped component styles + default tokens
-   3. tokens.base.css — legacy-name base tokens (:root/.dark) for the APP
-                        chrome (sidebar, header, xterm, …), derived via
-                        script/sync-web-base-tokens.sh
-   4. tokens.generated.css — per-theme overrides of the legacy names
-                        (produced by `go generate ./internal/theme/...`)
-   5. compat.css      — bridges legacy names back into --jcode-* inside
-                        [data-jcode-ui], so themes keep styling the chat UI */
-@import 'tailwindcss';
+   and no longer leak to :root.
+
+   Start with preflight, then load the package's precompiled utilities
+   before generating the host utilities. Both use the same CSS layer.
+   Reversing them lets a base class like flex-col override sm:flex-row.
+   Keep host theme tokens and the chat compatibility bridge last. */
+@layer theme, base, components, utilities;
+@import 'tailwindcss/theme' layer(theme);
+@import 'tailwindcss/preflight' layer(base);
 @import 'jcode-ui/styles.css';
+@import 'tailwindcss/utilities' layer(utilities);
 @import './styles/tokens.base.css';
 @import './styles/tokens.generated.css';
 @import 'jcode-ui/compat.css';
@@ -1173,8 +1172,7 @@ select:focus-visible {
 .titlebar-drag {
   display: none;
 }
-html.is-tauri-macos .app-shell,
-html.is-tauri-macos .settings-shell {
+html.is-tauri-macos .app-shell {
   padding-top: 28px;
 }
 html.is-tauri-macos .setup-frame {
