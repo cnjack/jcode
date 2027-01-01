@@ -103,6 +103,7 @@ export function CloudTab({ heading = true }: { heading?: boolean } = {}) {
   // Pairing requests are reviewed here in the desktop UI.
   const [pairings, setPairings] = useState<CloudPairingRecord[]>([])
   const pairingRevision = useRef(0)
+  const refreshOrder = useRef({ next: 0, status: 0, pairings: 0 })
   const [recordsUnavailable, setRecordsUnavailable] = useState(false)
   const [pairingBusy, setPairingBusy] = useState<string | null>(null)
   const [logoutBusy, setLogoutBusy] = useState(false)
@@ -129,16 +130,26 @@ export function CloudTab({ heading = true }: { heading?: boolean } = {}) {
   const refresh = useCallback(async () => {
     // A refresh started before a decision must not restore an old approval.
     const revision = pairingRevision.current
+    // Poll and retry can overlap. Compare completed requests so a slow
+    // connection still makes progress if it takes longer than one poll.
+    const order = refreshOrder.current
+    const request = ++order.next
+    const accept = (field: 'status' | 'pairings') => {
+      if (!mounted.current || revision !== pairingRevision.current || request < order[field]) return false
+      order[field] = request
+      return true
+    }
     let st: CloudStatusResponse | null
     try {
       st = await api.cloudStatus()
     } catch {
       st = null
     }
-    if (!mounted.current || revision !== pairingRevision.current) return
+    if (!accept('status')) return
     setStatus(st)
     setStatusLoading(false)
     if (!st?.logged_in) {
+      order.pairings = request
       setPairings([])
       setConfigSync(null)
       setConfigSyncRequests([])
@@ -147,11 +158,11 @@ export function CloudTab({ heading = true }: { heading?: boolean } = {}) {
     }
     await Promise.all([
       api.cloudPairings().then((pr) => {
-        if (!mounted.current || revision !== pairingRevision.current) return
+        if (!accept('pairings')) return
         setRecordsUnavailable(false)
         setPairings(pr.pairings)
       }).catch(() => {
-        if (mounted.current && revision === pairingRevision.current) setRecordsUnavailable(true)
+        if (accept('pairings')) setRecordsUnavailable(true)
       }),
       api.cloudConfigSync().then((value) => {
         if (mounted.current) setConfigSync(value)

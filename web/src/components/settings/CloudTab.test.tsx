@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { i18n } from '../../i18n'
 import { CloudTab } from './CloudTab'
 
@@ -63,7 +63,6 @@ describe('CloudTab login', () => {
   })
 })
 
-
 describe('CloudTab approval history', () => {
   const row = { id: 'edge-1', label: 'Test browser', created_at: '2027-01-01T00:01:00Z', status: 'approved' }
   beforeEach(() => {
@@ -89,6 +88,23 @@ describe('CloudTab approval history', () => {
     } finally {
       confirm.mockRestore()
     }
+  })
+
+  it.each(['failure', 'empty'])('ignores an older %s response after a successful retry', async (result) => {
+    let finish!: () => void
+    mocks.cloudPairings.mockRejectedValueOnce(new Error('unavailable'))
+      .mockImplementationOnce(() => new Promise((resolve, reject) => {
+        finish = () => result === 'failure' ? reject(new Error('late failure')) : resolve({ pairings: [] })
+      }))
+    render(<CloudTab />)
+    const retry = (await screen.findByRole('alert')).querySelector('button')!
+    fireEvent.click(retry)
+    await waitFor(() => expect(mocks.cloudPairings).toHaveBeenCalledTimes(2))
+    fireEvent.click(retry)
+    await screen.findByText('Test browser')
+    await act(async () => finish())
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Revoke' })).toBeTruthy()
   })
 
   it('distinguishes unavailable history from an empty list', async () => {
