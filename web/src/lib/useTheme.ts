@@ -156,6 +156,8 @@ export interface UseTheme {
   theme: ThemeName
   /** The currently applied appearance (resolves 'system' against the OS). */
   resolvedTheme: 'light' | 'dark'
+  /** The named theme currently displayed, including the system fallback. */
+  resolvedThemeId: string
   /** Persist a new choice and apply it. */
   setTheme: (choice: ThemeName) => void
   /** Quick flip between the brand dark/light defaults. */
@@ -182,5 +184,5 @@ export function useTheme(): UseTheme {
     setTheme(currentResolved === 'dark' ? DEFAULT_LIGHT : DEFAULT_DARK)
   }
 
-  return { theme, resolvedTheme, setTheme, toggleDark }
+  return { theme, resolvedTheme, resolvedThemeId: resolveId(theme), setTheme, toggleDark }
 }

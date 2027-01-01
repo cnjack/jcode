@@ -91,6 +91,7 @@ import {
   TEXTAREA,
 } from './settings/atoms'
 import { api } from '../lib/api'
+import { useTheme } from '../lib/useTheme'
 import {
   readProviderCatalogCache,
   removeProviderCatalogCache,
@@ -327,7 +328,7 @@ export function SettingsView() {
           className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--radius-2xl)] border border-[var(--color-border)] bg-[var(--color-surface)] shadow-[var(--shadow-sm)]"
           style={{ margin: compact ? '0 8px 8px' : '4px 14px 14px 4px' }}
         >
-          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-8 sm:py-7 [&>*]:mx-auto [&>*]:max-w-3xl">
+          <div key={tab} className="min-h-0 flex-1 overflow-y-auto px-3 py-4 sm:px-8 sm:py-7 [&>*]:mx-auto [&>*]:max-w-3xl">
             {tab === 'general' && <GeneralTab />}
             {tab === 'cloud' && <CloudTab />}
             {tab === 'appearance' && <AppearanceTab />}
@@ -3989,41 +3990,9 @@ function MemoryTab() {
 // Appearance tab — theme picker
 // ════════════════════════════════════════════════════════════════════════════
 
-function applyTheme(name: string) {
-  const t = THEMES.find((x) => x.id === name)
-  const dark = t ? t.appearance === 'dark' : true
-  document.documentElement.setAttribute('data-theme', name)
-  document.documentElement.classList.toggle('dark', dark)
-  try {
-    localStorage.setItem('jcode-theme', name)
-  } catch {
-    /* ignore */
-  }
-}
-
 function AppearanceTab() {
   const { t } = useTranslation()
-  const dispatch = useAppDispatch()
-  const storeTheme = useAppSelector((s) => s.ui.theme)
-  // Resolve the active theme: prefer store, fall back to localStorage, then default.
-  const [active, setActive] = useState(() => {
-    let th = storeTheme
-    if (!th || th === 'system' || !THEMES.some((x) => x.id === th)) {
-      try {
-        th = localStorage.getItem('jcode-theme') || 'jcode-dark'
-      } catch {
-        th = 'jcode-dark'
-      }
-    }
-    return th
-  })
-
-  function choose(name: string) {
-    setActive(name)
-    dispatch(uiActions.setTheme(name))
-    applyTheme(name)
-    void api.setAccountPreferences({ theme: name }).catch((err) => console.error('Failed to sync theme:', err))
-  }
+  const { resolvedThemeId: active, setTheme } = useTheme()
 
   const darkThemes = THEMES.filter((th) => th.appearance === 'dark')
   const lightThemes = THEMES.filter((th) => th.appearance === 'light')
@@ -4032,7 +4001,8 @@ function AppearanceTab() {
     <button
       type="button"
       data-theme={theme.id}
-      onClick={() => choose(theme.id)}
+      aria-pressed={active === theme.id}
+      onClick={() => setTheme(theme.id)}
       className="cursor-pointer overflow-hidden rounded-[var(--radius-md)] text-left transition-transform active:scale-[0.98]"
       style={{
         border: active === theme.id ? '2px solid var(--color-accent-neutral)' : '1px solid var(--color-border)',

@@ -15,6 +15,8 @@ import { i18n } from '../i18n'
 import { store, uiActions } from '../app/store'
 import { buildImageEndpointConfig, buildProviderBaseURLUpdate, SettingsView } from './SettingsView'
 import { api } from '../lib/api'
+import { hydrateTheme } from '../lib/useTheme'
+import { ThemeToggle } from './ThemeToggle'
 import {
   removeProviderCatalogCache,
   writeProviderCatalogCache,
@@ -122,6 +124,54 @@ describe('SettingsView', () => {
     // Existing general settings items (moved here, not re-invented).
     expect(screen.getByText('Default auto-approve')).toBeTruthy()
     expect(screen.queryByText('Sync new sessions to the cloud')).toBeNull()
+  })
+
+  it('marks the resolved light theme when following the system', () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }))
+    try {
+      hydrateTheme('system')
+      store.dispatch(uiActions.setSettingsTab('appearance'))
+      renderView()
+      expect(document.documentElement.dataset.theme).toBe('jcode-light')
+      expect(screen.getByRole('button', { name: /jcode Light/ }).querySelector('svg')).toBeTruthy()
+      expect(screen.getByRole('button', { name: /jcode Light/ }).getAttribute('aria-pressed')).toBe('true')
+    } finally {
+      cleanup()
+      vi.unstubAllGlobals()
+      hydrateTheme('system')
+    }
+  })
+
+  it('keeps the appearance picker and workspace toggle in sync', () => {
+    const sync = vi.spyOn(api, 'setAccountPreferences').mockResolvedValue({ language: 'en', theme: 'midnight' })
+    try {
+      hydrateTheme('jcode-light')
+      store.dispatch(uiActions.setSettingsTab('appearance'))
+      renderView()
+      render(<ThemeToggle compact />)
+      fireEvent.click(screen.getByRole('button', { name: /Midnight/ }))
+      expect(sync).toHaveBeenCalledExactlyOnceWith({ theme: 'midnight' })
+      expect(document.documentElement.dataset.theme).toBe('midnight')
+      const toggle = screen.queryByRole('button', { name: 'Switch to light mode' })
+      expect(toggle).toBeTruthy()
+      fireEvent.click(toggle!)
+      expect(sync).toHaveBeenCalledTimes(2)
+      expect(document.documentElement.dataset.theme).toBe('jcode-light')
+      expect(screen.getByRole('button', { name: /jcode Light/ }).getAttribute('aria-pressed')).toBe('true')
+      expect(screen.getByRole('button', { name: /Midnight/ }).getAttribute('aria-pressed')).toBe('false')
+    } finally {
+      cleanup()
+      hydrateTheme('system')
+    }
+  })
+
+  it('starts at the top after switching settings sections', async () => {
+    renderView()
+    const before = screen.getByRole('heading', { name: 'General' }).closest<HTMLElement>('.overflow-y-auto')!
+    before.scrollTop = 320
+    fireEvent.click(screen.getByRole('button', { name: 'Cloud' }))
+    const after = (await screen.findByRole('heading', { name: 'Cloud' })).closest<HTMLElement>('.overflow-y-auto')!
+    expect(after.scrollTop).toBe(0)
   })
 
   it('switches to the Cloud section when the rail tab is clicked', async () => {
