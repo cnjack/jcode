@@ -1870,6 +1870,8 @@ export default {
   },
 
   workspace: {
+    resizeSidebar: 'Resize sidebar',
+    scratchRecreated: 'This chat’s folder was missing. JCode recreated an empty folder. Your history is intact, but previous files were not restored.',
     none: 'No workspace',
     noProject: 'Chat',
     workWithoutProject: 'Chat',

@@ -2435,6 +2435,9 @@ async function commitConversation(
 
   dispatch(chatActions.clearChat())
   dispatch(chatActions.setTimeline(timeline))
+  if (response.scratch_recreated && response.workspace_kind === 'scratch') {
+    dispatch(chatActions.addMessage({ role: 'system', level: 'notice', content: i18n.t('workspace.scratchRecreated') }))
+  }
   const resumedId = response.session_id || target.uuid
   dispatch(sessionActions.setCurrentSession(resumedId))
   dispatch(sessionActions.setProjectPath(response.project || response.workspace_key || target.project || response.pwd))
@@ -2515,6 +2518,7 @@ async function resumeConversationEnvironment(
       phase: 'activating',
       environmentStatus: 'ready',
     }))
+    const recreated = response.scratch_recreated
     const focusDeadline = deadlineSignal(active.controller.signal, conversationLoadTimeouts.activationMs)
     try {
       response = await api.activateSession({
@@ -2529,7 +2533,9 @@ async function resumeConversationEnvironment(
       focusDeadline.dispose()
     }
     if (!isConversationLoadCurrent(getState, requestId)) return
-    await commitConversation(requestId, target, response, history, dispatch, getState)
+    await commitConversation(requestId, target, {
+      ...response, scratch_recreated: response.scratch_recreated || recreated,
+    }, history, dispatch, getState)
   } catch (error) {
     if (isAbortError(error) || !isConversationLoadCurrent(getState, requestId)) return
     const prompt = remoteHostKeyPrompt(error)

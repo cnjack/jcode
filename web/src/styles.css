@@ -221,6 +221,26 @@ select:focus-visible {
   display: contents;
 }
 
+/* Cover the inset gutter up to the left edge of the chat surface. */
+.workspace-nav-resize {
+  position: absolute;
+  z-index: 4;
+  inset-block: 44px 14px;
+  left: calc(var(--sidebar-width) - 2px);
+  width: 18px;
+  touch-action: none;
+  cursor: col-resize;
+}
+.workspace-nav-resize::after {
+  content: '';
+  position: absolute;
+  inset: 0 8px;
+  border-radius: var(--radius-md);
+}
+.workspace-nav-resize:is(:hover, :focus-visible, :active)::after {
+  background: var(--color-accent-neutral);
+}
+
 @media (max-width: 899px) {
   /* On desktop the titlebar is positioned after the sidebar. Reserve just
      the opener and the native macOS window controls while the rail floats. */
@@ -1475,4 +1495,4 @@ html.is-tauri-macos .titlebar-drag {
 
 /* The control line occupies the existing floating toolbar margin. */
 .workspace-main > [data-session-control] + .chat-panel { margin-top: 8px; }
-html.is-tauri:not(.is-tauri-macos) [data-session-control] { margin-top: 40px; }
+html.is-tauri:not(.is-tauri-macos) .workspace-main > [data-session-control] { margin-top: 40px; }

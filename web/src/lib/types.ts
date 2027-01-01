@@ -506,6 +506,7 @@ export interface RemoteBindResponse {
 }
 
 export interface SessionActivationResponse {
+  scratch_recreated?: boolean
   status: string
   session_id: string
   kind: 'local' | RemoteKind

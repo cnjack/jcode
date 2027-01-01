@@ -7,8 +7,10 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cnjack/jcode/internal/session"
+	"github.com/cnjack/jcode/internal/tools"
 	managedworkspace "github.com/cnjack/jcode/internal/workspace"
 )
 
@@ -173,5 +175,83 @@ func TestActivateExplicitChatDoesNotChangeForeground(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("invalid selection accepted: %d %s", rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestReopenRecordedScratchAfterSwitch(t *testing.T) {
+	for name, missing := range map[string]bool{"retained": false, "missing": true} {
+		t.Run(name, func(t *testing.T) {
+			s := stubFactoryServer(t)
+			t.Cleanup(s.CloseAllEngines)
+			base := s.newEngine
+			s.newScratchEngine = func(id, pwd, mode string) (*EngineConfig, error) {
+				cfg, err := base(id, pwd, mode)
+				if err != nil {
+					return nil, err
+				}
+				cfg.WorkspaceKind = session.WorkspaceScratch
+				cfg.Recorder.SetWorkspaceKind(session.WorkspaceScratch)
+				cfg.TodoStore = cfg.Env.TodoStore
+				cfg.TodoStore.OnUpdate = func([]tools.TodoItem) {
+					t.Error("replaying saved todos triggered an extra write to the journal")
+				}
+				return cfg, nil
+			}
+			path, err := managedworkspace.CreateScratch(time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, err := session.NewRecorder(path, "prov", "model")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec.SetWorkspaceKind(session.WorkspaceScratch)
+			rec.RecordUser("persisted history")
+			rec.RecordTodoSnapshot([]session.TodoSnapshotItem{{ID: 1, Title: "saved", Status: "pending"}})
+			id := rec.UUID()
+			rec.Close()
+			if missing {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			open := func() activationResult {
+				t.Helper()
+				result, err := s.ensureConversationKind(t.Context(), id, t.TempDir(), "", session.WorkspaceProject)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result.Pwd != path || result.WorkspaceKind != session.WorkspaceScratch || result.SessionID != id {
+					t.Fatalf("wrong target: %+v", result)
+				}
+				eng := s.resolveEngine(id)
+				s.setActiveEngine(eng)
+				if items := eng.todoStore.Items(); len(items) != 1 || items[0].Title != "saved" {
+					t.Fatalf("todos were not restored: %v", items)
+				}
+				return result
+			}
+			if got := open().ScratchRecreated; got != missing {
+				t.Fatalf("recovery flag = %v, want %v", got, missing)
+			}
+			if info, err := os.Stat(path); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+				t.Fatalf("scratch not restored privately: %v %v", info, err)
+			}
+			next, err := s.ensureConversationKind(t.Context(), "", "", "", session.WorkspaceScratch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.setActiveEngine(s.resolveEngine(next.SessionID))
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("switching away deleted recorded scratch: %v", err)
+			}
+			if open().ScratchRecreated {
+				t.Fatal("repeated activation should not recreate scratch")
+			}
+			entries, err := session.LoadSession(id)
+			if err != nil || len(entries) != 3 {
+				t.Fatalf("history changed after reopening: %d entries, %v", len(entries), err)
+			}
+		})
 	}
 }

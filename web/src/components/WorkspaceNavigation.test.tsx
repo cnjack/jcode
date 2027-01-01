@@ -40,6 +40,60 @@ function setup(matches: boolean) {
 }
 
 describe('workspace navigation', () => {
+  it('drags the divider, persists its width and leaves the draft untouched', () => {
+    const saved = new Map<string, string>()
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => saved.set(key, value),
+    })
+    const { resize, draft, onSend } = setup(false)
+    const divider = () => screen.getByRole('separator', { name: 'workspace.resizeSidebar' })
+    const handle = divider()
+    const shell = handle.parentElement!
+    const capture = vi.fn()
+    Object.defineProperty(handle, 'setPointerCapture', { value: capture })
+    const pointer = (type: string, x: number, id = 2) => {
+      const event = new MouseEvent(type, { bubbles: true, clientX: x, button: 0 })
+      Object.defineProperty(event, 'pointerId', { value: id })
+      fireEvent(handle, event)
+    }
+    expect(handle.getAttribute('aria-valuenow')).toBe('320')
+    pointer('pointerdown', 334)
+    expect(capture).toHaveBeenCalledWith(2)
+    pointer('pointermove', 384, 3)
+    expect(handle.getAttribute('aria-valuenow')).toBe('320')
+    pointer('pointermove', 274)
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('260px')
+    pointer('pointerup', 274)
+    expect(localStorage.getItem('jcode.sidebarWidth')).toBe('260')
+    resize(true)
+    expect(screen.queryByRole('separator')).toBeNull()
+    expect(shell.style.getPropertyValue('--sidebar-width')).toBe('')
+    resize(false)
+    expect(divider().getAttribute('aria-valuenow')).toBe('260')
+    expect(screen.getByLabelText('draft')).toBe(draft)
+    expect(draft.value).toBe('unsent text')
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
+  it('resizes with the keyboard, clamps to the viewport and supports double-click reset', () => {
+    vi.stubGlobal('innerWidth', 1200)
+    setup(false)
+    const handle = screen.getByRole('separator')
+    const value = () => handle.getAttribute('aria-valuenow')
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' })
+    expect(value()).toBe('304')
+    fireEvent.keyDown(handle, { key: 'Home' })
+    expect(value()).toBe('220')
+    fireEvent.keyDown(handle, { key: 'End' })
+    expect(value()).toBe('480')
+    vi.stubGlobal('innerWidth', 900)
+    fireEvent(window, new Event('resize'))
+    expect(value()).toBe('378')
+    fireEvent.doubleClick(handle)
+    expect(value()).toBe('320')
+  })
+
   it('opens on demand, isolates the workspace and restores focus after Escape, backdrop or selection', () => {
     setup(true)
     const opener = screen.getByRole('button', { name: 'nav.workspace' })

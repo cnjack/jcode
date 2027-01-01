@@ -45,6 +45,14 @@ describe('selectShowSessionChrome', () => {
     expect(selectShowSessionChrome(state({ isRunning: true }))).toBe(true)
   })
 
+  it('hides the previous task while another transcript is loading or failed to open', () => {
+    const current = state({ currentSessionId: 'previous', timelineLength: 1 })
+    for (const phase of ['loading', 'activating', 'error'] as const) {
+      expect(selectShowSessionChrome({ ...current, conversationLoad: { ...current.conversationLoad, phase } })).toBe(false)
+    }
+    expect(selectShowSessionChrome(current)).toBe(true)
+  })
+
   it('keeps task controls visible while an existing conversation loads', () => {
     expect(selectShowSessionChrome(state({ sessionLoading: true }))).toBe(true)
   })

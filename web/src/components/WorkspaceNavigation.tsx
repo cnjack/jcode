@@ -7,6 +7,92 @@ import { Sidebar } from './Sidebar'
 // filters, expanded projects and selection don't need a second state store.
 const compactWidth = '(max-width: 899px)'
 
+const widthKey = 'jcode.sidebarWidth'
+const defaultWidth = 320
+const minWidth = 220
+const maxWidth = () => Math.max(minWidth, Math.min(480, Math.floor(window.innerWidth * 0.42)))
+
+function initialWidth() {
+  try {
+    const saved = Number(localStorage.getItem(widthKey))
+    if (Number.isFinite(saved) && saved >= minWidth && saved <= 480) return saved
+  } catch { /* storage unavailable */ }
+  return defaultWidth
+}
+
+function SidebarResize({ controls }: { controls: string }) {
+  const { t } = useTranslation()
+  const handle = useRef<HTMLDivElement>(null)
+  const drag = useRef<{ id: number; x: number; start: number } | null>(null)
+  const [preferred, setPreferred] = useState(initialWidth)
+  const [limit, setLimit] = useState(maxWidth)
+  const width = Math.min(preferred, limit)
+  useLayoutEffect(() => {
+    const update = () => setLimit(maxWidth())
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
+  }, [])
+  useLayoutEffect(() => {
+    // The sidebar and native title bar read the same width from their shell.
+    const shell = handle.current?.parentElement
+    shell?.style.setProperty('--sidebar-width', width + 'px')
+    return () => { shell?.style.removeProperty('--sidebar-width') }
+  }, [width])
+
+  function resize(next: number, save = true) {
+    const value = Math.max(minWidth, Math.min(limit, Math.round(next)))
+    setPreferred(value)
+    if (save) {
+      try { localStorage.setItem(widthKey, String(value)) } catch { /* session only */ }
+    }
+  }
+  return (
+    <div
+      ref={handle}
+      className="workspace-nav-resize"
+      role="separator"
+      aria-controls={controls}
+      aria-orientation="vertical"
+      aria-label={t('workspace.resizeSidebar')}
+      aria-valuemin={minWidth}
+      aria-valuemax={limit}
+      aria-valuenow={width}
+      tabIndex={0}
+      onDoubleClick={() => resize(defaultWidth)}
+      onKeyDown={(event) => {
+        switch (event.key) {
+          case 'ArrowLeft': resize(width - 16); break
+          case 'ArrowRight': resize(width + 16); break
+          case 'Home': resize(minWidth); break
+          case 'End': resize(limit); break
+          default: return
+        }
+        event.preventDefault()
+      }}
+      onPointerDown={(event) => {
+        if (event.button !== 0 || drag.current) return
+        event.preventDefault()
+        event.currentTarget.setPointerCapture(event.pointerId)
+        drag.current = { id: event.pointerId, x: event.clientX, start: width }
+      }}
+      onPointerMove={(event) => {
+        const start = drag.current
+        if (start && start.id === event.pointerId) resize(start.start + event.clientX - start.x, false)
+      }}
+      onPointerUp={(event) => {
+        const start = drag.current
+        if (!start || start.id !== event.pointerId) return
+        drag.current = null
+        resize(start.start + event.clientX - start.x)
+      }}
+      onLostPointerCapture={() => {
+        if (drag.current) setPreferred(drag.current.start)
+        drag.current = null
+      }}
+    />
+  )
+}
+
 export function WorkspaceNavigation() {
   const { t } = useTranslation()
   const id = useId()
@@ -99,6 +185,7 @@ export function WorkspaceNavigation() {
           <Sidebar onNavigate={() => setOpen(false)} />
         </div>
       </div>
+      {!compact && <SidebarResize controls={id} />}
     </>
   )
 }

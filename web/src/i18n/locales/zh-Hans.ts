@@ -1844,6 +1844,8 @@ export default {
   },
 
   workspace: {
+    resizeSidebar: '调整侧栏宽度',
+    scratchRecreated: '聊天目录已缺失，JCode 已重新创建空目录。聊天记录已保留，原目录中的文件未恢复。',
     none: '无工作区',
     noProject: '聊天',
     workWithoutProject: '聊天',

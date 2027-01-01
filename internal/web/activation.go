@@ -97,20 +97,21 @@ func parseConversationTarget(project string) (conversationTarget, error) {
 }
 
 type activationResult struct {
-	Status        string                `json:"status"`
-	SessionID     string                `json:"session_id"`
-	Kind          conversationKind      `json:"kind"`
-	Pwd           string                `json:"pwd"`
-	Project       string                `json:"project"`
-	WorkspaceKey  string                `json:"workspace_key"`
-	WorkspaceKind session.WorkspaceKind `json:"workspace_kind"`
-	Provider      string                `json:"provider,omitempty"`
-	Model         string                `json:"model,omitempty"`
-	Agent         string                `json:"agent,omitempty"`
-	Mode          string                `json:"mode"`
-	Running       bool                  `json:"running"`
-	Activated     bool                  `json:"activated"`
-	Focused       bool                  `json:"focused"`
+	Status           string                `json:"status"`
+	SessionID        string                `json:"session_id"`
+	Kind             conversationKind      `json:"kind"`
+	Pwd              string                `json:"pwd"`
+	Project          string                `json:"project"`
+	WorkspaceKey     string                `json:"workspace_key"`
+	WorkspaceKind    session.WorkspaceKind `json:"workspace_kind"`
+	Provider         string                `json:"provider,omitempty"`
+	Model            string                `json:"model,omitempty"`
+	Agent            string                `json:"agent,omitempty"`
+	Mode             string                `json:"mode"`
+	Running          bool                  `json:"running"`
+	Activated        bool                  `json:"activated"`
+	Focused          bool                  `json:"focused"`
+	ScratchRecreated bool                  `json:"scratch_recreated,omitempty"`
 }
 
 // effectiveSessionWorkspaceKind repairs the legacy automation-run classification
@@ -328,8 +329,15 @@ func (s *Server) ensureConversationLocked(
 			return activationResult{}, fmt.Errorf("%w: managed scratch workspace cannot be opened as a project", errInvalidConversationTarget)
 		}
 	}
+	var recreated bool
 	if workspaceKind == session.WorkspaceScratch {
-		if err := managedworkspace.ValidateScratchPath(project); err != nil {
+		err := managedworkspace.ValidateScratchPath(project)
+		// Only trust the workspace recorded in a successfully loaded scratch
+		// session. Never mkdir for a client-supplied path or a normal project.
+		if meta != nil && meta.WorkspaceKind == session.WorkspaceScratch && errors.Is(err, os.ErrNotExist) {
+			recreated, err = managedworkspace.RestoreScratch(meta.Project)
+		}
+		if err != nil {
 			cleanupScratch()
 			return activationResult{}, fmt.Errorf("%w: %v", errInvalidConversationTarget, err)
 		}
@@ -350,7 +358,9 @@ func (s *Server) ensureConversationLocked(
 		liveErr := validateLiveConversation(ctx, old, target)
 		switch {
 		case liveErr == nil:
-			return activationSnapshot(old, target.kind, false), nil
+			result := activationSnapshot(old, target.kind, false)
+			result.ScratchRecreated = recreated
+			return result, nil
 		case old.running.Load():
 			return activationResult{}, fmt.Errorf("%w: %s: %v", errConversationBusy, sessionID, liveErr)
 		case meta == nil:
@@ -376,7 +386,9 @@ func (s *Server) ensureConversationLocked(
 	if sessionID == "" {
 		s.stampCloudSync(eng.taskID, source, true)
 	}
-	return activationSnapshot(eng, target.kind, true), nil
+	result := activationSnapshot(eng, target.kind, true)
+	result.ScratchRecreated = recreated
+	return result, nil
 }
 
 func (s *Server) assembleConversationEngine(
@@ -557,7 +569,7 @@ func hydrateConversationEngine(
 		for i, item := range state.Todos {
 			items[i] = tools.TodoItem{ID: item.ID, Title: item.Title, Status: tools.TodoStatus(item.Status)}
 		}
-		eng.todoStore.Update(items)
+		eng.todoStore.Restore(items)
 	}
 	if eng.env != nil && eng.env.GoalStore != nil {
 		eng.env.GoalStore.RestoreFromSnapshot(state.Goal)

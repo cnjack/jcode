@@ -1735,6 +1735,8 @@ export default {
   },
 
   workspace: {
+    resizeSidebar: '사이드바 너비 조절',
+    scratchRecreated: '채팅 폴더를 찾을 수 없어 빈 폴더를 다시 만들었습니다. 채팅 기록은 유지되지만 이전 파일은 복구되지 않았습니다.',
     none: '워크스페이스 없음',
     noProject: '채팅',
     workWithoutProject: '채팅',

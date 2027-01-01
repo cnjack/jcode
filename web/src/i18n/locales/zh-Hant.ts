@@ -1730,6 +1730,8 @@ export default {
   },
 
   workspace: {
+    resizeSidebar: '調整側欄寬度',
+    scratchRecreated: '找不到聊天資料夾，JCode 已重新建立空資料夾。聊天記錄已保留，原有檔案未復原。',
     none: '無工作區',
     noProject: '聊天',
     workWithoutProject: '聊天',

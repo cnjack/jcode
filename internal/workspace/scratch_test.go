@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -70,5 +71,79 @@ func TestCreateScratchIsConcurrentSafe(t *testing.T) {
 	}
 	if len(seen) != count {
 		t.Fatalf("allocated %d workspaces, want %d", len(seen), count)
+	}
+}
+
+func TestRestoreScratchOnlyRecreatesManagedDirectories(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := ScratchRoot()
+	if err := os.MkdirAll(filepath.Dir(root), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	name := "2026-10-20-004"
+	path := filepath.Join(root, name)
+	for _, bad := range []string{
+		name, filepath.Join(t.TempDir(), name), filepath.Join(root, "2026-02-31-001"),
+		filepath.Join(root, "2026-10-20-000"), filepath.Join(root, "2026-10-20-+4"),
+		filepath.Join(root, "2026-10-20-4"), filepath.Join(root, "nested", name),
+		root + string(filepath.Separator) + ".." + string(filepath.Separator) + "workspace" + string(filepath.Separator) + name,
+	} {
+		if ok, err := RestoreScratch(bad); err == nil || ok {
+			t.Errorf("accepted invalid workspace %q", bad)
+		}
+	}
+	if _, err := os.Lstat(root); !os.IsNotExist(err) {
+		t.Fatal("invalid targets created the root")
+	}
+	if created, err := RestoreScratch(path); err != nil || !created {
+		t.Fatalf("restore: %v, %v", created, err)
+	}
+	f := filepath.Join(path, "keep.txt")
+	if err := os.WriteFile(f, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := RestoreScratch(path); err != nil || created {
+		t.Fatalf("unexpected repeat creation: %v, %v", created, err)
+	}
+	if data, err := os.ReadFile(f); err != nil || string(data) != "kept" {
+		t.Fatal("overwrote existing file")
+	}
+	conflict := filepath.Join(root, "2026-10-20-005")
+	if err := os.WriteFile(conflict, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := RestoreScratch(conflict); err == nil || created {
+		t.Fatal("treated a file as a directory")
+	}
+}
+
+func TestRestoreScratchRejectsLinks(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	first, err := CreateScratch(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(ScratchRoot(), "2026-10-20-010")
+	if err := os.Symlink(first, link); err != nil {
+		t.Skip(err)
+	}
+	if err := ValidateScratchPath(link); err == nil {
+		t.Fatal("accepted an alias to another scratch chat")
+	}
+	if created, err := RestoreScratch(link); err == nil || created {
+		t.Fatal("followed a scratch symlink")
+	}
+	if err := os.Rename(ScratchRoot(), ScratchRoot()+"-prior"); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, ScratchRoot()); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := RestoreScratch(link); err == nil || created {
+		t.Fatal("followed a replaced root")
+	}
+	if _, err := os.Stat(filepath.Join(outside, filepath.Base(link))); !os.IsNotExist(err) {
+		t.Fatal("wrote outside the root")
 	}
 }

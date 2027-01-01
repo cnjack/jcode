@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionActivationResponse, SessionEntry } from '../lib/types'
+import { i18n } from '../i18n'
 import { api } from '../lib/api'
 import {
   cancelConversationLoad,
@@ -116,6 +117,25 @@ describe('conversation loading state', () => {
     expect(store.getState().chat.timeline[0]).toMatchObject({
       kind: 'message', data: { role: 'user', content: 'atomic history' },
     })
+  })
+
+  it('preserves the empty folder notice from preparation through focus of the same chat', async () => {
+    mockFollowUpAPIs()
+    vi.spyOn(api, 'session').mockResolvedValue(history('saved message'))
+    vi.spyOn(api, 'activateSession').mockImplementation(async (request) => ({
+      ...activation('recorded', '/scratch', !!request.focus),
+      workspace_kind: 'scratch' as const,
+      scratch_recreated: !request.focus,
+    }))
+
+    await store.dispatch(openConversation({ uuid: 'recorded', project: '/scratch', workspaceKind: 'scratch' }))
+
+    expect(store.getState().conversationLoad.phase).toBe('idle')
+    expect(store.getState().session.currentSessionId).toBe('recorded')
+    expect(store.getState().chat.timeline).toMatchObject([
+      { kind: 'message', data: { role: 'user', content: 'saved message' } },
+      { kind: 'message', data: { role: 'system', level: 'notice', content: i18n.t('workspace.scratchRecreated') } },
+    ])
   })
 
   it('binds an authenticated SSH connection directly to the requested session', async () => {
