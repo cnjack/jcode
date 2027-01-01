@@ -2,9 +2,11 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -253,5 +255,55 @@ func TestReopenRecordedScratchAfterSwitch(t *testing.T) {
 				t.Fatalf("history changed after reopening: %d entries, %v", len(entries), err)
 			}
 		})
+	}
+}
+
+func TestScratchRestoreNoticeSurvivesFailedActivation(t *testing.T) {
+	s := stubFactoryServer(t)
+	t.Cleanup(s.CloseAllEngines)
+	dir, err := managedworkspace.CreateScratch(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := session.NewRecorder(dir, "prov", "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.SetWorkspaceKind(session.WorkspaceScratch)
+	rec.RecordUser("persisted")
+	id := rec.UUID()
+	rec.Close()
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	// A failed factory might already have written data into the new folder.
+	file := filepath.Join(dir, "keep")
+	s.newScratchEngine = func(_, _, _ string) (*EngineConfig, error) {
+		if err := os.WriteFile(file, []byte("saved"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return nil, errors.New("configuration unavailable")
+	}
+	if _, err := s.ensureConversation(t.Context(), id, ""); err == nil {
+		t.Fatal("expected activation failure")
+	}
+	s.newScratchEngine = func(id, pwd, mode string) (*EngineConfig, error) {
+		cfg, err := s.newEngine(id, pwd, mode)
+		if err != nil {
+			return nil, err
+		}
+		cfg.WorkspaceKind = session.WorkspaceScratch
+		cfg.Recorder.SetWorkspaceKind(session.WorkspaceScratch)
+		return cfg, nil
+	}
+	for _, want := range []bool{true, false} {
+		result, err := s.ensureConversation(t.Context(), id, "")
+		if err != nil || result.ScratchRecreated != want {
+			t.Fatalf("retry recovery notice = %v, want %v, err = %v", result.ScratchRecreated, want, err)
+		}
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "saved" {
+		t.Fatalf("lost a file during recovery: %v", err)
 	}
 }

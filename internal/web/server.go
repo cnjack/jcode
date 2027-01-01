@@ -58,6 +58,9 @@ type Server struct {
 	// perform I/O; this mutex prevents two first requests for the same unknown ID
 	// from creating independent run gates, recorders, and billing ledgers.
 	taskCreateMu sync.Mutex
+	// Guarded by taskCreateMu. A restored scratch folder can outlive a failed
+	// engine build. Remember the notice until this session activates successfully.
+	pendingScratchRestores map[string]string // session ID -> original managed path
 
 	port        int
 	host        string

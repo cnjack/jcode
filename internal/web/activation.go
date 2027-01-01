@@ -329,13 +329,19 @@ func (s *Server) ensureConversationLocked(
 			return activationResult{}, fmt.Errorf("%w: managed scratch workspace cannot be opened as a project", errInvalidConversationTarget)
 		}
 	}
-	var recreated bool
 	if workspaceKind == session.WorkspaceScratch {
 		err := managedworkspace.ValidateScratchPath(project)
 		// Only trust the workspace recorded in a successfully loaded scratch
 		// session. Never mkdir for a client-supplied path or a normal project.
 		if meta != nil && meta.WorkspaceKind == session.WorkspaceScratch && errors.Is(err, os.ErrNotExist) {
+			var recreated bool
 			recreated, err = managedworkspace.RestoreScratch(meta.Project)
+			if recreated && err == nil {
+				if s.pendingScratchRestores == nil {
+					s.pendingScratchRestores = make(map[string]string)
+				}
+				s.pendingScratchRestores[sessionID] = project
+			}
 		}
 		if err != nil {
 			cleanupScratch()
@@ -354,13 +360,21 @@ func (s *Server) ensureConversationLocked(
 		}
 	}
 
+	// Never roll back a restored folder on error. A factory may already
+	// have written files there before failing.
+	snapshot := func(eng *Engine, activated bool) activationResult {
+		result := activationSnapshot(eng, target.kind, activated)
+		if path, ok := s.pendingScratchRestores[sessionID]; ok {
+			result.ScratchRecreated = path == project && workspaceKind == session.WorkspaceScratch
+			delete(s.pendingScratchRestores, sessionID)
+		}
+		return result
+	}
 	if old != nil {
 		liveErr := validateLiveConversation(ctx, old, target)
 		switch {
 		case liveErr == nil:
-			result := activationSnapshot(old, target.kind, false)
-			result.ScratchRecreated = recreated
-			return result, nil
+			return snapshot(old, false), nil
 		case old.running.Load():
 			return activationResult{}, fmt.Errorf("%w: %s: %v", errConversationBusy, sessionID, liveErr)
 		case meta == nil:
@@ -386,9 +400,7 @@ func (s *Server) ensureConversationLocked(
 	if sessionID == "" {
 		s.stampCloudSync(eng.taskID, source, true)
 	}
-	result := activationSnapshot(eng, target.kind, true)
-	result.ScratchRecreated = recreated
-	return result, nil
+	return snapshot(eng, true), nil
 }
 
 func (s *Server) assembleConversationEngine(
