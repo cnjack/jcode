@@ -60,6 +60,7 @@ type controlView struct {
 	Owner        string `json:"owner"`
 	Expires      int64  `json:"expires_at"`
 	ServerTime   int64  `json:"server_time"`
+	CanResume    bool   `json:"can_resume,omitempty"`
 	RequestID    string `json:"request_id,omitempty"`
 	Requester    string `json:"requester,omitempty"`
 	RequestUntil int64  `json:"request_until,omitempty"`
@@ -202,6 +203,10 @@ func (b *controlBook) change(sid, client, epoch string, cmd controlAction) (cont
 	switch {
 	case !now.Before(l.until):
 		view.State = "expired"
+		// Only the previous local window can resume without a user decision.
+		// Reading this hint grants nothing. Recovery still checks the epoch
+		// and excludes writers under the same lock as an explicit takeover.
+		view.CanResume = client == l.owner && !l.relay && !cmd.Relay && l.writers == 0 && l.pending == nil
 	case client == l.owner:
 		view.State = "controller"
 		if p := l.pending; p != nil {

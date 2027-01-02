@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { store } from '../app/store'
 import { outbox } from '../app/outbox'
@@ -15,6 +15,8 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  controls.configure(true)
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -58,5 +60,43 @@ describe('session status in the desktop title bar', () => {
 
   it('keeps the full status on the web', () => {
     expect(setup({}, false).querySelector('section[data-control="controller"]')).toBeTruthy()
+  })
+})
+
+describe('desktop wake after missing heartbeats', () => {
+  it.each(['visibilitychange', 'pageshow', 'focus', 'online'])('resumes on %s without waiting for another tick', async event => {
+    vi.mocked(controls.refresh).mockRestore()
+    vi.useFakeTimers()
+    const actions: string[] = []
+    const original: SessionControl = {
+      session_id: 'chat', state: 'controller', owner: 'mac', epoch: 'first', expires_at: Date.now() + 90000,
+    }
+    controls.configure(true, async (_, action) => {
+      actions.push(action)
+      if (action === 'join') return original
+      if (action === 'recover') return { ...original, epoch: 'next', expires_at: Date.now() + 90000 }
+      return { ...original, state: 'expired', can_resume: true }
+    })
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    const { container } = render(
+      <Provider store={store}>
+        <DesktopControlStatus id="chat" />
+        <SessionControlBar id="chat" visible desktop />
+      </Provider>,
+    )
+    await act(async () => { await controls.refresh('chat') })
+    vi.setSystemTime(Date.now() + 13 * 60 * 60 * 1000)
+    await act(async () => { await controls.refresh('chat') })
+    expect(controls.canWrite('chat')).toBe(false)
+    expect(actions).toEqual(['join', 'status'])
+    visibility.mockReturnValue('visible')
+    await act(async () => {
+      const target = event === 'visibilitychange' ? document : window
+      target.dispatchEvent(new Event(event))
+    })
+    expect(actions).toEqual(['join', 'status', 'status', 'recover'])
+    expect(controls.canWrite('chat')).toBe(true)
+    expect(container.querySelector('span[data-control="controller"]')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: i18n.t('handoff.recover') })).toBeNull()
   })
 })

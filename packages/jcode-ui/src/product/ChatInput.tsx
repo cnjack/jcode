@@ -109,6 +109,8 @@ export interface ProductChatInputProps {
   effortSelection?: boolean
   /** Keep drafting/context selection available while the host cannot submit. */
   sendDisabled?: boolean
+  /** Keep the local editor mounted and replace session actions with a connection notice. */
+  draftOnly?: { notice: ReactNode }
 }
 
 // ─── Constants ──────────────────────────────────────────────────────────────
@@ -320,9 +322,12 @@ export function ChatInput({
   modelSelection = true,
   modeSelection = true,
   effortSelection = true,
-  sendDisabled = false,
+  sendDisabled: hostSendDisabled = false,
+  draftOnly: draft,
 }: ProductChatInputProps) {
   const strings = useComposerStrings(host)
+  const draftOnly = !!draft
+  const sendDisabled = hostSendDisabled || draftOnly
 
   // Runtime (timeline/queue + send/stop actions).
   const actions = useRuntimeActions()
@@ -899,7 +904,7 @@ export function ChatInput({
   }, [host.readDroppedImage, imageSupport, isUploadingFiles])
 
   useEffect(() => {
-    if (!host.listenForFileDrops) return
+    if (draftOnly || !host.listenForFileDrops) return
     let active = true
     let unlisten: (() => void) | undefined
     void host.listenForFileDrops((event) => {
@@ -927,7 +932,7 @@ export function ChatInput({
       active = false
       unlisten?.()
     }
-  }, [host.listenForFileDrops, ingestNativePaths])
+  }, [draftOnly, host.listenForFileDrops, ingestNativePaths])
 
   function handleDragOver(e: React.DragEvent<HTMLDivElement>) {
     if (!Array.from(e.dataTransfer.types).includes('Files')) return
@@ -936,7 +941,7 @@ export function ChatInput({
   }
 
   function handleDragEnter(e: React.DragEvent<HTMLDivElement>) {
-    if (!Array.from(e.dataTransfer.types).includes('Files')) return
+    if (draftOnly || !Array.from(e.dataTransfer.types).includes('Files')) return
     e.preventDefault()
     dragDepthRef.current += 1
     setIsDroppingFiles(true)
@@ -953,10 +958,11 @@ export function ChatInput({
     e.preventDefault()
     dragDepthRef.current = 0
     setIsDroppingFiles(false)
-    if (e.dataTransfer.files.length > 0) ingestBrowserFiles(Array.from(e.dataTransfer.files))
+    if (!draftOnly && e.dataTransfer.files.length > 0) ingestBrowserFiles(Array.from(e.dataTransfer.files))
   }
 
   function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    if (draftOnly) return
     if (host.stageAttachments && e.clipboardData?.files.length) {
       e.preventDefault()
       host.stageAttachments(Array.from(e.clipboardData.files))
@@ -1062,7 +1068,7 @@ export function ChatInput({
       }
     }
 
-    if (showSlashMenu) {
+    if (showSlashMenu && !draftOnly) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
         setSelectedSlashIdx((i) => Math.min(i + 1, filteredSlashCommands.length - 1))
@@ -1212,7 +1218,7 @@ export function ChatInput({
   const hasFilesToUpload = pendingFiles.some((item) => !item.path && !item.uploadedPath)
   const hasPayload = input.trim().length > 0 || pendingImages.length > 0 || pendingFiles.length > 0
   const canSend = !goalConflict && !sendDisabled && hasPayload && !isUploadingFiles && (!isRunning || !!host.delivery || !hasFilesToUpload)
-  const showSend = !isRunning || (hasPayload && (!!host.delivery || !hasFilesToUpload))
+  const showSend = draftOnly || !isRunning || (hasPayload && (!!host.delivery || !hasFilesToUpload))
   const currentModeDef = MODE_DEFS.find((m) => m.value === mode) ?? MODE_DEFS[0]
   // Host-restricted mode list (M20 cloud ceiling): absent ⇒ all four modes.
   const modeDefs = allowedModes ? MODE_DEFS.filter((d) => allowedModes.includes(d.value)) : MODE_DEFS
@@ -1235,7 +1241,7 @@ export function ChatInput({
       onDragLeave={handleDragLeave}
       onDrop={handleFileDrop}
     >
-      {isDroppingFiles && (
+      {!draftOnly && isDroppingFiles && (
         <div
           className="pointer-events-none absolute inset-0 z-[60] grid place-items-center rounded-[var(--radius-2xl)] border-2 border-dashed border-[var(--color-primary)] bg-[color-mix(in_srgb,var(--color-surface)_88%,transparent)] text-[var(--color-primary)] shadow-[var(--shadow-lg)]"
           aria-hidden="true"
@@ -1246,15 +1252,15 @@ export function ChatInput({
           </div>
         </div>
       )}
-      {host.delivery?.queue}
-      {goalConflict && <p role="alert" className="px-2 pb-1 text-xs text-[var(--color-muted-foreground)]">{goalConflict}</p>}
-      {host.delivery && isRunning && hasPayload && (
+      {!draftOnly && host.delivery?.queue}
+      {!draftOnly && goalConflict && <p role="alert" className="px-2 pb-1 text-xs text-[var(--color-muted-foreground)]">{goalConflict}</p>}
+      {!draftOnly && host.delivery && isRunning && hasPayload && (
         <div className="flex justify-end px-2 pb-1">
           <button type="button" className="text-xs text-[var(--color-muted-foreground)] hover:underline"
             disabled={!canSend} onClick={() => void send(true)}>{host.delivery.saveDraftLabel}</button>
         </div>
       )}
-      {smallerWindow && (
+      {!draftOnly && smallerWindow && (
         <div role="alert" className="mb-2 rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-muted)] p-2 text-xs text-[var(--color-foreground)]">
           <div className="font-medium">{strings.contextSmaller} · {smallerWindow.model}</div>
           <div className="mt-1 font-mono text-[var(--color-muted-foreground)]">
@@ -1279,7 +1285,7 @@ export function ChatInput({
         </div>
       )}
       {/* Type-ahead queue */}
-      {queued.length > 0 && (
+      {!draftOnly && queued.length > 0 && (
         <div className="mx-auto mb-1.5 flex flex-col gap-1" style={{ padding: '0 8px 6px' }}>
           {queued.map((q, i) => (
             <div
@@ -1321,7 +1327,7 @@ export function ChatInput({
         style={{ padding: isElevated ? '6px 12px 12px' : '14px 16px 10px' }}
       >
         {/* Slash command menu */}
-        {showSlashMenu && filteredSlashCommands.length > 0 && (
+        {!draftOnly && showSlashMenu && filteredSlashCommands.length > 0 && (
           <div className="absolute bottom-full left-0 right-0 z-30 mb-2 max-h-[200px] overflow-y-auto rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface)] py-1.5 shadow-[var(--shadow-md)]">
             {filteredSlashCommands.map((cmd, i) => (
               <button
@@ -1345,7 +1351,7 @@ export function ChatInput({
           </div>
         )}
 
-        {!hasMessages && (
+        {!draftOnly && !hasMessages && (
           <div
             className="flex min-w-0 items-center gap-1.5"
             style={{ padding: isElevated ? '2px 4px 9px' : '0 2px 5px' }}
@@ -1408,7 +1414,7 @@ export function ChatInput({
               type="file"
               multiple
               onChange={handleFileSelect}
-              disabled={isUploadingFiles}
+              disabled={draftOnly || isUploadingFiles}
               className="hidden"
             />
           </div>
@@ -1419,7 +1425,7 @@ export function ChatInput({
             style={{ paddingBottom: 12 }}
           >
             {/* Toolbar-left: + menu, mode picker, goal chip */}
-            <div className="jcode-product-composer-toolbar-left flex min-w-0 items-center gap-1.5">
+            {draft ? draft.notice : <div className="jcode-product-composer-toolbar-left flex min-w-0 items-center gap-1.5">
               {/* + menu */}
               <div className="relative">
                 <button
@@ -1608,12 +1614,12 @@ export function ChatInput({
                 </>
               )}
 
-            </div>
+            </div>}
 
             {/* Toolbar-right: token ring, model picker, effort picker, stop/send */}
             <div className="jcode-product-composer-toolbar-right flex min-w-0 items-center gap-2">
               {/* Context-fill ring */}
-              {showContext && (
+              {!draftOnly && showContext && (
                 <div className="relative">
                   <button
                     type="button"
@@ -1670,7 +1676,7 @@ export function ChatInput({
               )}
 
               {/* Model picker + effort picker */}
-              {modelSelection && <div className="jcode-product-composer-picker-anchor jcode-product-composer-model-picker relative flex items-center gap-1">
+              {!draftOnly && modelSelection && <div className="jcode-product-composer-picker-anchor jcode-product-composer-model-picker relative flex items-center gap-1">
                 <button
                   type="button"
                   aria-expanded={showModelPicker}
@@ -1991,7 +1997,7 @@ export function ChatInput({
               </div>}
 
               {/* Stop button */}
-              {isRunning && (
+              {!draftOnly && isRunning && (
                 <button
                   type="button"
                   title={host.delivery?.hasNext || queued.length > 0 ? strings.stopAndNext : strings.stopAgent}
@@ -2024,7 +2030,7 @@ export function ChatInput({
       </div>
 
       {/* Manage Models dialog (portal to body) */}
-      {modelManagement && showManageModels && createPortal(
+      {!draftOnly && modelManagement && showManageModels && createPortal(
         <ManageModelsDialog
           strings={strings}
           resolveIcon={host.resolveProviderIcon}

@@ -73,3 +73,171 @@ describe('session control', () => {
     expect(access.gap('another')).toBe(false)
   })
 })
+
+describe('returning to an idle session', () => {
+  const expired = { ...grant(), state: 'expired' as const, expires_at: 1, can_resume: true }
+
+  it('allows local drafts only for the previous controller and forgets them on handoff', async () => {
+    const access = new SessionControls()
+    let online = true
+    let owner = true
+    access.configure(true, async () => {
+      if (!online) throw new Error('disconnected')
+      return owner ? grant() : { ...grant('other'), state: 'observer' }
+    })
+    access.focus('task')
+    await access.refresh('task')
+    online = false
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await access.refresh('task')
+      expect(access.draftOnly('task')).toBe(true)
+      expect(access.canWrite('task')).toBe(false)
+      expect(access.headers('task').has('X-Jcode-Epoch')).toBe(false)
+      await expect(access.authorize('/api/chat', 'POST', '{"task_id":"task"}', new Headers()))
+        .rejects.toMatchObject({ code: 'control_changed' })
+    }
+    online = true
+    owner = false
+    await access.refresh('task')
+    expect(access.draftOnly('task')).toBe(false)
+    online = false
+    await access.refresh('task')
+    expect(access.draftOnly('task')).toBe(false)
+    expect(access.canWrite('task')).toBe(false)
+  })
+
+  it('keeps drafting when an expired owner wakes before the network returns', async () => {
+    const access = new SessionControls()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    const actions: string[] = []
+    let online = true
+    access.configure(true, async (_, action) => {
+      actions.push(action)
+      if (!online) throw new Error('offline')
+      if (actions.length === 1) return grant()
+      return action === 'recover' ? grant('new') : expired
+    })
+    try {
+      access.focus('task')
+      await access.refresh('task')
+      await access.refresh('task')
+      expect(actions).toEqual(['join', 'status'])
+      expect(access.draftOnly('task')).toBe(true)
+      visibility.mockReturnValue('visible')
+      online = false
+      await access.refresh('task')
+      expect(access.view('task')?.state).toBe('unavailable')
+      expect(access.draftOnly('task')).toBe(true)
+      expect(access.canWrite('task')).toBe(false)
+      expect(access.headers('task').has('X-Jcode-Epoch')).toBe(false)
+      online = true
+      await access.refresh('task')
+      expect(actions).toEqual(['join', 'status', 'status', 'join', 'recover'])
+      expect(access.terminal('task')?.epoch).toBe('new')
+    } finally {
+      visibility.mockRestore()
+    }
+  })
+
+  it('keeps the editor when both recovery and its status check lose their replies', async () => {
+    const access = new SessionControls()
+    const actions: string[] = []
+    access.configure(true, async (_, action) => {
+      actions.push(action)
+      if (action === 'join') return expired
+      throw new Error('offline')
+    })
+    access.focus('task')
+    await access.refresh('task')
+    expect(actions).toEqual(['join', 'recover', 'status'])
+    expect(access.draftOnly('task')).toBe(true)
+    expect(access.canWrite('task')).toBe(false)
+    expect(access.terminal('task')).toBeUndefined()
+    expect(access.headers('task').has('X-Jcode-Epoch')).toBe(false)
+  })
+
+  it('recovers only the active original window with the epoch confirmed by the host', async () => {
+    const access = new SessionControls()
+    const actions: string[] = []
+    let release!: (v: SessionControl) => void
+    const resume = new Promise<SessionControl>(r => { release = r })
+    access.configure(true, async (_, action, request, headers) => {
+      actions.push(action)
+      if (action === 'recover') {
+        expect(request).toBeUndefined()
+        expect(headers.get('X-Jcode-Epoch')).toBe(expired.epoch)
+        return resume
+      }
+      return expired
+    })
+    access.focus('task')
+    await vi.waitFor(() => expect(actions).toEqual(['join', 'recover']))
+    expect(access.canWrite('task')).toBe(false)
+    const pending = access.refresh('task')
+    release(grant('resumed'))
+    await pending
+    expect(access.canWrite('task')).toBe(true)
+    expect(access.terminal('task')?.epoch).toBe('resumed')
+    expect(actions).toEqual(['join', 'recover'])
+  })
+
+  it('keeps manual recovery for a different owner even if the old epoch was cached', async () => {
+    const access = new SessionControls()
+    const actions: string[] = []
+    access.configure(true, async (_, action) => {
+      actions.push(action)
+      if (action === 'join') return grant()
+      return { ...expired, can_resume: undefined, owner: 'someone else' }
+    })
+    access.focus('task')
+    await access.refresh('task')
+    await access.refresh('task')
+    expect(access.view('task')?.state).toBe('expired')
+    expect(access.canWrite('task')).toBe(false)
+    expect(actions).toEqual(['join', 'status'])
+  })
+
+  it('does not reclaim a session after navigating away while status was in flight', async () => {
+    const access = new SessionControls()
+    const send = vi.fn(async () => expired)
+    access.configure(true, send)
+    access.focus('task')
+    const pending = access.refresh('task')
+    access.focus('')
+    await pending
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(access.canWrite('task')).toBe(false)
+  })
+
+  it('reconciles a failed heartbeat and a concurrent takeover without replaying recovery', async () => {
+    const access = new SessionControls()
+    const actions: string[] = []
+    access.configure(true, async (_, action) => {
+      actions.push(action)
+      if (actions.length === 1) return grant()
+      if (action === 'renew' || action === 'recover') throw new Error('control changed')
+      if (action === 'join') return expired
+      return { ...grant('other'), state: 'observer' }
+    })
+    access.focus('task')
+    await access.refresh('task')
+    await access.refresh('task', 'renew')
+    await vi.waitFor(() => expect(access.view('task')?.state).toBe('observer'))
+    expect(actions).toEqual(['join', 'renew', 'join', 'recover', 'status'])
+    expect(access.terminal('task')).toBeUndefined()
+  })
+
+  it('ignores a late recovery after the user signs out', async () => {
+    const access = new SessionControls()
+    let release!: (v: SessionControl) => void
+    const resume = new Promise<SessionControl>(r => { release = r })
+    access.configure(true, async (_, action) => action === 'recover' ? resume : expired)
+    access.focus('task')
+    const pending = access.refresh('task')
+    await vi.waitFor(() => expect(access.view('task')?.state).toBe('expired'))
+    access.configure(false)
+    release(grant('late'))
+    await pending
+    expect(access.view('task')).toBeUndefined()
+  })
+})

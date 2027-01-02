@@ -7,6 +7,7 @@ export interface SessionControl {
   owner: string
   expires_at: number
   server_time?: number
+  can_resume?: boolean
   request_id?: string
   requester?: string
   request_until?: number
@@ -33,7 +34,7 @@ export class SessionControls {
   private client = ''
   private send?: Send
   private active = ''
-  private views = new Map<string, SessionControl>()
+  private views = new Map<string, SessionControl & { keepDraft?: boolean }>()
   private busy = new Map<string, Promise<SessionControl | undefined>>()
   private pending = new Set<string>()
   private listeners = new Set<() => void>()
@@ -112,22 +113,44 @@ export class SessionControls {
     const action = requested ?? (prev?.epoch ? 'status' : 'join')
     const headers = this.headers(id)
     if (action === 'join') headers.delete('X-Jcode-Epoch')
-    const started = Date.now()
-    const op = send(id, action, prev?.request_id, headers).then(v => {
-      if (this.busy.get(id) !== op) return undefined
+    const exchange = async (kind: ControlAction, proof: Headers, request?: string) => {
+      const started = Date.now()
+      const v = await send(id, kind, request, proof)
       if (v.session_id !== id || !v.epoch || !Number.isFinite(v.expires_at)) throw new Error('Invalid session control response')
       // Translate server durations to the local clock conservatively, using
       // request start to avoid extending a lease by the network round trip.
-      const local = Number.isFinite(v.server_time) ? {
+      return Number.isFinite(v.server_time) ? {
         ...v,
         expires_at: started + (v.expires_at - v.server_time!),
         request_until: v.request_until ? started + (v.request_until - v.server_time!) : undefined,
       } : v
-      this.views.set(id, local)
-      return local
+    }
+    const op = exchange(action, headers, prev?.request_id).then(async view => {
+      if (this.busy.get(id) !== op) return undefined
+      // Only a fresh response for this private window can authorize resuming.
+      // Never infer ownership from a cached controller, a label, or an epoch.
+      if ((action === 'join' || action === 'status') && view.state === 'expired' &&
+          view.can_resume === true && this.active === id && document.visibilityState !== 'hidden') {
+        this.views.set(id, view)
+        const proof = this.headers(id)
+        try {
+          view = await exchange('recover', proof)
+        } catch {
+          // A concurrent takeover may have won, or our reply may have been lost.
+          // Read once without replaying the decision.
+          if (this.busy.get(id) !== op) return undefined
+          view = await exchange('status', proof)
+        }
+        if (this.busy.get(id) !== op) return undefined
+      }
+      this.views.set(id, view)
+      return view
     }).catch(() => {
       if (this.busy.get(id) === op) {
-        this.views.set(id, { state: 'unavailable', session_id: id, owner: '', epoch: '', expires_at: 0 })
+        // Recovery may have confirmed the expired owner before its reply was lost.
+        // Preserve the current editor without carrying over any write proof.
+        const keepDraft = this.views.get(id)?.state === 'controller' || this.draftOnly(id)
+        this.views.set(id, { state: 'unavailable', session_id: id, owner: '', epoch: '', expires_at: 0, keepDraft })
         // Never retry a decision. Resolve unknown outcomes by reading state.
         if (action !== 'status' && action !== 'join') this.pending.add(id)
       }
@@ -144,6 +167,12 @@ export class SessionControls {
   }
 
   isBusy(id: string) { return this.busy.has(id) }
+  draftOnly(id: string) {
+    const view = this.views.get(id)
+    return (view?.state === 'unavailable' && view.keepDraft === true) ||
+      (view?.state === 'controller' && !this.canWrite(id)) ||
+      (view?.state === 'expired' && view.can_resume === true)
+  }
   canWrite(id: string) {
     if (!this.send || !id) return true
     const view = this.views.get(id)

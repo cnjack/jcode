@@ -817,6 +817,48 @@ describe('file attachments', () => {
 })
 
 describe('durable composer handoff', () => {
+  it('keeps the same editor and attachments through an outage without sending or queuing', async () => {
+    const submit = vi.fn().mockResolvedValue(true)
+    const host = makeHost({
+      delivery: { scope: 'principal-a', submit, queue: <button>Manage queue</button>, hasNext: false, saveDraftLabel: 'Draft' },
+    })
+    const view = renderComposer(host)
+    const setOffline = (draftOnly: boolean) => view.rerender(
+      <RuntimeProvider runtime={view.runtime}><ChatInput host={host} draftOnly={draftOnly ? { notice: 'Offline' } : undefined} /></RuntimeProvider>,
+    )
+    const input = textarea(view.container)
+    input.focus()
+    fireEvent.change(input, { target: { value: 'before sleep' } })
+    const file = new File(['test'], 'notes.txt')
+    fireEvent.drop(view.container.querySelector('.jcode-product-composer')!, {
+      dataTransfer: { types: ['Files'], files: [file] },
+    })
+    setOffline(true)
+    expect(document.activeElement).toBe(input)
+    expect(input.value).toBe('before sleep')
+    expect(input.disabled).toBe(false)
+    expect(screen.getByText('Offline')).toBeTruthy()
+    expect(screen.queryByText('Manage queue')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull()
+    expect((screen.getByLabelText('Send') as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(input, { target: { value: '/goal' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(host.setGoalArmed).not.toHaveBeenCalled()
+    fireEvent.change(input, { target: { value: 'edited offline' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    fireEvent.click(screen.getByLabelText('Send'))
+    setOffline(false)
+    expect(textarea(view.container)).toBe(input)
+    expect(input.value).toBe('edited offline')
+    expect(submit).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByLabelText('Send'))
+    await waitFor(() => expect(input.value).toBe(''))
+    expect(submit).toHaveBeenCalledOnce()
+    expect(submit).toHaveBeenCalledWith('s1', expect.objectContaining({
+      text: 'edited offline', files: [expect.objectContaining({ file })],
+    }), false)
+  })
+
   it('keeps the exact editor text and attachment if local persistence fails', async () => {
     const submit = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
     const host = makeHost({

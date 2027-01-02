@@ -92,6 +92,8 @@ async function requestVoid(path: string, method: string, body?: string): Promise
 export const api = {
   control: (id: string, action: ControlAction, request_id: string | undefined, headers: Headers) =>
     request<SessionControl>('/api/tasks/' + encodeURIComponent(id) + '/control', {
+      // A stalled pre-sleep request must not block all future heartbeats.
+      signal: AbortSignal.timeout?.(10_000),
       method: 'POST', headers, cache: 'no-store', body: JSON.stringify({ action, request_id }),
     }),
   taskChecks: (session: string, logs: string, signal: AbortSignal) =>

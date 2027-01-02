@@ -97,6 +97,61 @@ func TestSessionControlHandoffAndFencing(t *testing.T) {
 	}
 }
 
+func TestSessionControlResumeHint(t *testing.T) {
+	now := time.Unix(1200, 0)
+	book := controlBook{now: func() time.Time { return now }}
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	change := func(client, epoch, action string, relay bool) controlView {
+		t.Helper()
+		v, _, err := book.change("s", client, epoch, controlAction{Action: action, Relay: relay})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	first := change(a, "", "join", false)
+	end := book.begin("s", a, first.Epoch)
+	if end == nil {
+		t.Fatal("writer not admitted")
+	}
+	now = now.Add(13 * time.Hour)
+	if change(a, "", "status", false).CanResume {
+		t.Fatal("offered recovery during an in-flight write")
+	}
+	end()
+	for _, action := range []string{"status", "join"} {
+		v := change(a, "", action, false)
+		if v.State != "expired" || !v.CanResume || v.Epoch != first.Epoch || book.begin("s", a, first.Epoch) != nil {
+			t.Fatal("reading an idle owner's lease should only offer recovery")
+		}
+		if change(b, "", action, false).CanResume || change(a, "", action, true).CanResume {
+			t.Fatal("offered automatic recovery to a different window or relay")
+		}
+	}
+	resumed := change(a, first.Epoch, "recover", false)
+	if resumed.State != "controller" || resumed.CanResume || resumed.Epoch == first.Epoch || book.begin("s", a, first.Epoch) != nil {
+		t.Fatal("recovery did not fence the old lease")
+	}
+	now = now.Add(leaseDuration - time.Second)
+	change(b, resumed.Epoch, "request", false)
+	now = now.Add(time.Second)
+	if change(a, "", "status", false).CanResume {
+		t.Fatal("automatic recovery would discard a pending handoff")
+	}
+	now = now.Add(requestDuration)
+	if !change(a, "", "status", false).CanResume {
+		t.Fatal("expired handoff kept blocking the original controller")
+	}
+	change(b, resumed.Epoch, "recover", true)
+	book.expireRelay()
+	if change(b, "", "status", false).CanResume || change(a, "", "status", false).CanResume {
+		t.Fatal("a revoked relay cannot be resumed automatically")
+	}
+	if _, _, err := book.change("s", a, resumed.Epoch, controlAction{Action: "recover"}); err != errControlChanged {
+		t.Fatal("a stale recovery won after a handoff")
+	}
+}
+
 func TestSessionControlHTTPGuards(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", t.TempDir())
