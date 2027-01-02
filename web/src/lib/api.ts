@@ -42,7 +42,7 @@ async function responseError(resp: Response, token?: string): Promise<APIError> 
   return err
 }
 
-async function request<T>(path: string, options?: RequestOptions): Promise<T> {
+async function requestResponse(path: string, options?: RequestOptions): Promise<Response> {
   const token = getAuthToken()
   // Normalize to a Headers instance so every HeadersInit form (plain object,
   // Headers, tuple array) is preserved rather than silently dropped.
@@ -56,8 +56,64 @@ async function request<T>(path: string, options?: RequestOptions): Promise<T> {
   if (resp.status === 409 && !path.endsWith('/control') && headers.has('X-Jcode-Session')) {
     sessionControls.invalidate(headers.get('X-Jcode-Session')!)
   }
+  if (resp.status === 304 && headers.has('If-None-Match')) return resp
   if (!resp.ok) throw await responseError(resp, options?.skipAuth ? undefined : token)
-  return resp.json()
+  return resp
+}
+
+async function request<T>(path: string, options?: RequestOptions): Promise<T> {
+  return (await requestResponse(path, options)).json()
+}
+
+// Private, per-page LRU. A hit only saves decoding and transfer: every open
+// still passes through the authenticated GET and its durable history barrier.
+type CachedHistory = { etag: string; entries: SessionEntry[]; size: number }
+const histories = new Map<string, CachedHistory>()
+const historyBudget = 16 * 1024 * 1024
+let historyBytes = 0
+let historyGeneration = 0
+
+export function clearSessionHistoryCache() {
+  histories.clear()
+  historyBytes = 0
+  historyGeneration++
+}
+
+function rememberHistory(id: string, next?: CachedHistory) {
+  historyBytes -= histories.get(id)?.size ?? 0
+  histories.delete(id)
+  if (!next || next.size > historyBudget) return
+  histories.set(id, next)
+  historyBytes += next.size
+  while (histories.size > 8 || historyBytes > historyBudget) {
+    const [oldest, entry] = histories.entries().next().value!
+    histories.delete(oldest)
+    historyBytes -= entry.size
+  }
+}
+
+async function sessionHistory(id: string, signal?: AbortSignal): Promise<SessionEntry[]> {
+  const previous = histories.get(id)
+  const generation = historyGeneration
+  const resp = await requestResponse(`/api/sessions/${encodeURIComponent(id)}`, {
+    signal, cache: 'no-store',
+    headers: previous && { 'If-None-Match': previous.etag },
+  })
+  const etag = resp.headers.get('ETag')
+  if (resp.status === 304) {
+    if (!previous || previous.etag !== etag || generation !== historyGeneration) {
+      throw new Error('Invalid conversation history response')
+    }
+    rememberHistory(id, previous)
+    return previous.entries
+  }
+  const text = await resp.text()
+  const entries: SessionEntry[] = JSON.parse(text)
+  if (generation === historyGeneration && !signal?.aborted) {
+    // Budget by the UTF-16 source size. Older servers have no validator.
+    rememberHistory(id, etag ? { etag, entries, size: text.length * 2 } : undefined)
+  }
+  return entries
 }
 
 async function requestBlob(path: string): Promise<Blob> {
@@ -178,8 +234,7 @@ export const api = {
     { method: 'DELETE' },
   ),
   sessions: () => request<SessionItem[]>('/api/sessions'),
-  session: (id: string, signal?: AbortSignal) =>
-    request<SessionEntry[]>(`/api/sessions/${encodeURIComponent(id)}`, { signal }),
+  session: sessionHistory,
   activateSession: (data: { session_id: string; project_path?: string; source?: string; focus?: boolean }, signal?: AbortSignal) =>
     request<SessionActivationResponse>('/api/sessions/activate', {
       method: 'POST',

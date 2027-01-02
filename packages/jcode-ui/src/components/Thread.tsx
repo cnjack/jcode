@@ -40,6 +40,8 @@ import { CompletedTurnCard } from './CompletedTurnCard.js'
 import { useToolRegistry } from './ToolRegistryContext.js'
 
 export interface ThreadProps {
+  /** Change to reset virtual row measurements and follow the new conversation. */
+  threadKey?: string
   /** Handle links to downloadable files with a host-provided save flow. */
   onDownloadFile?: (href: string, fileName: string) => boolean
   /** Check that a file is available from the host before enabling its link. */
@@ -72,6 +74,7 @@ export interface ThreadProps {
 }
 
 export function Thread({
+  threadKey,
   onDownloadFile,
   validateDownloadFile,
   virtualize,
@@ -110,8 +113,9 @@ export function Thread({
 
   return (
     <ThreadPrimitive
+      threadKey={threadKey}
       virtualize={virtualize}
-      className={`jcode-thread messages-feather min-h-0 w-full flex-1 scroll-smooth ${className ?? ''}`}
+      className={`jcode-thread messages-feather min-h-0 w-full flex-1 ${className ?? ''}`}
       overscanBottom={overscanBottom ?? 24}
       mapItems={mapItems}
       renderItem={(item) => renderItem(item, isRunning, {

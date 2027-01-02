@@ -17,6 +17,33 @@ import {
   type ConversationRemoteCredentials,
 } from '../app/store'
 
+/** Slow switches stay cancellable without replacing the thread or resizing it. */
+export function ConversationSwitchStatus() {
+  const { t } = useTranslation()
+  const dispatch = useAppDispatch()
+  const title = useAppSelector((s) => s.conversationLoad.target?.title)
+  // Once focus has been sent the backend may already have switched engines.
+  const focusing = useAppSelector((s) => s.conversationLoad.phase === 'activating' &&
+    s.conversationLoad.environmentStatus === 'ready')
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(true), 180)
+    return () => clearTimeout(timer)
+  }, [])
+  if (!visible) return null
+  return (
+    <div role="status" className="absolute inset-x-0 top-14 z-20 mx-auto flex w-fit max-w-[90%] items-center gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs shadow-sm">
+      <ArrowPathIcon className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />
+      <span className="truncate">{t('chat.loadingConversation')} {title}</span>
+      {!focusing && (
+        <button type="button" className="shrink-0 underline" onClick={() => void dispatch(cancelConversationLoad())}>
+          {t('common.cancel')}
+        </button>
+      )}
+    </div>
+  )
+}
+
 /** Dedicated foreground for opening an existing conversation. It keeps the
  * previous committed chat untouched while a read-only history runtime can
  * paint as soon as GET /api/sessions/{id} completes. */

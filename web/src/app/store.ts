@@ -30,6 +30,7 @@ import type {
   AskUserAnswer,
 } from 'jcode-ui-core'
 import { api, isAPIError } from '../lib/api'
+import { sessionControls } from '../lib/sessionControl'
 import { extractToolDisplayInfo } from '../lib/toolInfo'
 import { normalizeMode, type AgentMode, type CustomAgentInfo, type ProviderInfo, type SessionItem, type TaskItem, type ProjectInfo, type SlashCommandInfo, type SessionEntry, type ModelRef, type RemoteConnectRequest, type RemoteHostKeyErrorPayload, type RemoteHostKeyErrorCode, type RemoteConnectionStatusData, type ModelRetryStatusData, type SessionActivationResponse, type WorkspaceKind } from '../lib/types'
 import { parseRemoteLabel } from '../lib/remote'
@@ -577,21 +578,28 @@ const initialChat: ChatState = {
 let streamingText = ''
 let streamingMsgId = ''
 
+function resetConversation(s: ChatState, timeline: ThreadItem[]) {
+  s.activityEpoch++
+  s.activities = []
+  s.timeline = timeline
+  s.isRunning = false
+  s.tokenSnapshot = null
+  s.goal = null
+  s.goalArmed = false
+  s.todos = []
+  streamingText = ''
+  streamingMsgId = ''
+}
+
 const chatSlice = createSlice({
   name: 'chat',
   initialState: initialChat,
   reducers: {
     clearChat(s) {
-      s.activityEpoch++
-      s.activities = []
-      s.timeline = []
-      s.isRunning = false
-      s.tokenSnapshot = null
-      s.goal = null
-      s.goalArmed = false
-      s.todos = []
-      streamingText = ''
-      streamingMsgId = ''
+      resetConversation(s, [])
+    },
+    replaceConversation(s, a: { payload: ThreadItem[] }) {
+      resetConversation(s, a.payload)
     },
     setRunning(s, a: { payload: boolean }) {
       s.isRunning = a.payload
@@ -1281,6 +1289,7 @@ export interface ConversationLoadState {
   requestId: string
   target: ConversationLoadTarget | null
   phase: ConversationLoadPhase
+  keepForeground: boolean
   historyStatus: 'idle' | 'loading' | 'ready' | 'error'
   environmentStatus: 'idle' | 'loading' | 'ready' | 'action_required' | 'error'
   previewTimeline: ThreadItem[]
@@ -1295,6 +1304,7 @@ const initialConversationLoad: ConversationLoadState = {
   requestId: '',
   target: null,
   phase: 'idle',
+  keepForeground: false,
   historyStatus: 'idle',
   environmentStatus: 'idle',
   previewTimeline: [],
@@ -1309,7 +1319,8 @@ const conversationLoadSlice = createSlice({
   name: 'conversationLoad',
   initialState: initialConversationLoad,
   reducers: {
-    begin(s, a: { payload: { requestId: string; target: ConversationLoadTarget } }) {
+    begin(s, a: { payload: { requestId: string; target: ConversationLoadTarget; keepForeground?: boolean } }) {
+      s.keepForeground = !!a.payload.keepForeground
       s.requestId = a.payload.requestId
       s.target = a.payload.target
       s.phase = 'loading'
@@ -1356,6 +1367,7 @@ const conversationLoadSlice = createSlice({
     },
     requireHostKey(s, a: { payload: { requestId: string; prompt: RemoteHostKeyErrorPayload } }) {
       if (s.requestId !== a.payload.requestId) return
+      s.keepForeground = false
       s.phase = 'awaiting_host_key'
       s.environmentStatus = 'action_required'
       s.hostKey = a.payload.prompt
@@ -1366,6 +1378,7 @@ const conversationLoadSlice = createSlice({
     },
     requireAuth(s, a: { payload: { requestId: string; error: string; code?: string; retryable?: boolean } }) {
       if (s.requestId !== a.payload.requestId) return
+      s.keepForeground = false
       s.phase = 'awaiting_auth'
       s.environmentStatus = 'action_required'
       s.issue = 'authentication'
@@ -1376,6 +1389,7 @@ const conversationLoadSlice = createSlice({
     },
     failed(s, a: { payload: { requestId: string; error: string; issue?: ConversationLoadIssue; code?: string; retryable?: boolean } }) {
       if (s.requestId !== a.payload.requestId) return
+      s.keepForeground = false
       s.phase = 'error'
       s.issue = a.payload.issue || 'remote'
       if (s.issue !== 'history' || s.environmentStatus !== 'ready') {
@@ -2160,6 +2174,18 @@ export interface ConversationRemoteCredentials {
   passphrase?: string
 }
 
+// An identical entries object means the server confirmed a cache hit.
+// Reuse only the immutable, idle replay. Live tools need running semantics.
+const idleReplays = new WeakMap<SessionEntry[], { language: string; timeline: ThreadItem[] }>()
+
+function idleReplay(entries: SessionEntry[]): ThreadItem[] {
+  const previous = idleReplays.get(entries)
+  if (previous && previous.language === i18n.language) return previous.timeline
+  const timeline = replayTimeline(entries, false)
+  idleReplays.set(entries, { language: i18n.language, timeline })
+  return timeline
+}
+
 type ConversationHistoryResult = {
   entries?: SessionEntry[]
   error?: string
@@ -2329,7 +2355,7 @@ function beginConversationHistory(
         // durable transcript while the environment catches up.
         dispatch(conversationLoadActions.historyReady({
           requestId,
-          timeline: replayTimeline(entries, false),
+          timeline: idleReplay(entries),
         }))
       }
       return { entries }
@@ -2431,11 +2457,9 @@ async function commitConversation(
   getState: () => unknown,
 ): Promise<void> {
   if (!isConversationLoadCurrent(getState, requestId)) return
-  const timeline = history.entries ? replayTimeline(history.entries, !!response.running) : undefined
-  if (!timeline) throw new Error(history.error || 'Conversation history is unavailable')
-
-  dispatch(chatActions.clearChat())
-  dispatch(chatActions.setTimeline(timeline))
+  if (!history.entries) throw new Error(history.error || 'Conversation history is unavailable')
+  const timeline = response.running ? replayTimeline(history.entries, true) : idleReplay(history.entries)
+  dispatch(chatActions.replaceConversation(timeline))
   if (response.scratch_recreated && response.workspace_kind === 'scratch') {
     dispatch(chatActions.addMessage({ role: 'system', level: 'notice', content: i18n.t('workspace.scratchRecreated') }))
   }
@@ -2477,6 +2501,11 @@ async function resumeConversationEnvironment(
   if (credentials) active.credentials = credentials
   const effectiveCredentials = credentials || active.credentials
   const manualSSH = !!effectiveCredentials || !!confirmedFingerprint
+  // Previously joined sessions only need a read-only status check. Overlap
+  // it with activation, keeping first-time joins out of speculative work.
+  const controlStatus = sessionControls.view(target.uuid)?.epoch
+    ? sessionControls.refresh(target.uuid, 'status')
+    : undefined
   dispatch(conversationLoadActions.setPhase({
     requestId,
     phase: manualSSH ? 'connecting' : 'activating',
@@ -2511,6 +2540,7 @@ async function resumeConversationEnvironment(
     const history = await (
       conversationHistories.get(requestId) || Promise.resolve<ConversationHistoryResult>({})
     )
+    if (controlStatus) await controlStatus
     if (!isConversationLoadCurrent(getState, requestId)) return
     if (!history.entries) throw new Error(history.error || 'Conversation history is unavailable')
 
@@ -2536,6 +2566,10 @@ async function resumeConversationEnvironment(
       focusDeadline.dispose()
     }
     if (!isConversationLoadCurrent(getState, requestId)) return
+    // Resolve the destination's own control state before swapping the editor.
+    // A new join can only happen after successful focus, never on preview.
+    const resumedId = response.session_id || target.uuid
+    if (!controlStatus || resumedId !== target.uuid) await sessionControls.refresh(resumedId)
     await commitConversation(requestId, target, {
       ...response,
       scratch_recreated: response.scratch_recreated || (response.session_id === active.targetId && active.scratchRecreated),
@@ -2589,8 +2623,12 @@ export const openConversation = createAsyncThunk(
       title: input.title || indexedTask?.title || indexedSession?.title,
       workspaceKind: input.workspaceKind || indexedTask?.workspace_kind || state.session.workspaceKind,
     }
+    // Never resurrect the previous session midway through a prompt or retry.
+    const keepForeground = state.ui.activeView === 'chat' && !!state.session.currentSessionId &&
+      !state.chat.sessionLoading && state.chat.timeline.length > 0 &&
+      (state.conversationLoad.phase === 'idle' || state.conversationLoad.keepForeground)
     dispatch(uiActions.setView('chat'))
-    dispatch(conversationLoadActions.begin({ requestId, target }))
+    dispatch(conversationLoadActions.begin({ requestId, target, keepForeground }))
     beginConversationHistory(requestId, target, controller.signal, dispatch as AppDispatch, getState)
     await resumeConversationEnvironment(
       requestId,
@@ -2811,8 +2849,7 @@ export const loadSession = createAsyncThunk(
       if (typeof input === 'object' && input.recoverGap &&
           (startState.chat.timeline !== state.chat.timeline || state.chat.isRunning)) return
       const running = !!state.session.tasks.find((task) => task.uuid === uuid)?.running
-      dispatch(chatActions.clearChat())
-      dispatch(chatActions.setTimeline(replayTimeline(entries, running)))
+      dispatch(chatActions.replaceConversation(running ? replayTimeline(entries, true) : idleReplay(entries)))
       dispatch(chatActions.setRunning(running))
     } finally {
       if (!background) dispatch(chatActions.setSessionLoading(false))

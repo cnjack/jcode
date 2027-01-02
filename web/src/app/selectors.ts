@@ -1,7 +1,13 @@
 import type { RootState } from './store'
 
+// Keep the committed transcript and its chrome together until focus succeeds.
+// Initial loads, errors and credential prompts still need the full preview.
+export function selectSwitchingConversation(state: RootState): boolean {
+  return state.ui.activeView === 'chat' && !!state.conversationLoad?.keepForeground
+}
+
 export function selectPreviewingConversation(state: RootState): boolean {
-  return (state.conversationLoad?.phase ?? 'idle') !== 'idle'
+  return (state.conversationLoad?.phase ?? 'idle') !== 'idle' && !selectSwitchingConversation(state)
 }
 
 /**

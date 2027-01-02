@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionActivationResponse, SessionEntry } from '../lib/types'
 import { i18n } from '../i18n'
 import { api } from '../lib/api'
+import { sessionControls } from '../lib/sessionControl'
+import { selectPreviewingConversation, selectShowSessionChrome, selectSwitchingConversation } from './selectors'
 import {
   cancelConversationLoad,
   continueConversationLoad,
@@ -310,6 +312,55 @@ describe('conversation loading state', () => {
       host_key_fingerprint: 'SHA256:credentialed-host',
     }), expect.any(AbortSignal))
     expect(store.getState().session.currentSessionId).toBe('session-credentialed')
+  })
+
+  it('keeps the current transcript through preparation and publishes no empty timeline', async () => {
+    mockFollowUpAPIs()
+    store.dispatch(sessionActions.setCurrentSession('first'))
+    store.dispatch(chatActions.addMessage({ role: 'user', content: 'old' }))
+    const old = store.getState().chat.timeline
+    const focused = deferred<SessionActivationResponse>()
+    vi.spyOn(api, 'session').mockResolvedValue(history('new'))
+    vi.spyOn(api, 'activateSession').mockImplementation(({ focus }) =>
+      focus ? focused.promise : Promise.resolve(activation('next', '/workspace', false)))
+    const refresh = vi.spyOn(sessionControls, 'refresh')
+    const empty = vi.fn()
+    const unsubscribe = store.subscribe(() => {
+      if (!store.getState().chat.timeline.length) empty()
+    })
+    try {
+      const loading = store.dispatch(openConversation({ uuid: 'next', project: '/workspace' }))
+      await vi.waitFor(() => expect(store.getState().conversationLoad.historyStatus).toBe('ready'))
+      const state = store.getState()
+      expect(selectSwitchingConversation(state)).toBe(true)
+      expect(selectShowSessionChrome(state)).toBe(true)
+      expect(selectPreviewingConversation(state)).toBe(false)
+      expect(state.chat.timeline).toBe(old)
+      expect(refresh).not.toHaveBeenCalled()
+      focused.resolve(activation('next'))
+      await loading
+      expect(refresh).toHaveBeenCalledWith('next')
+      expect(store.getState().chat.timeline).toBe(state.conversationLoad.previewTimeline)
+      expect(store.getState().session.currentSessionId).toBe('next')
+      expect(empty).not.toHaveBeenCalled()
+    } finally {
+      unsubscribe()
+    }
+  })
+
+  it('does not publish a superseded session when its control response arrives late', async () => {
+    mockFollowUpAPIs()
+    vi.spyOn(api, 'session').mockImplementation(async id => history(id))
+    vi.spyOn(api, 'activateSession').mockImplementation(async req => activation(req.session_id))
+    const control = deferred<undefined>()
+    const refresh = vi.spyOn(sessionControls, 'refresh').mockReturnValueOnce(control.promise)
+    const older = store.dispatch(openConversation({ uuid: 'old', project: '/workspace' }))
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledWith('old'))
+    await store.dispatch(openConversation({ uuid: 'new', project: '/workspace' }))
+    control.resolve(undefined)
+    await older
+    expect(store.getState().session.currentSessionId).toBe('new')
+    expect(store.getState().chat.timeline[0]).toMatchObject({ data: { content: 'new' } })
   })
 
   it('never lets a late older request replace the newest conversation', async () => {

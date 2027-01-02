@@ -26,13 +26,8 @@ export function useAutoScroll<T extends HTMLElement>(threshold = 80) {
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
     const el = ref.current
     if (!el) return
-    // A scroll container carrying CSS `scroll-behavior: smooth` (the Thread's
-    // `scroll-smooth` class) turns `behavior: 'auto'` into an *animated* scroll.
-    // Mid-animation scroll events flip `isAtBottomRef` false before the target
-    // lands, which then suppresses the re-measure follow-up — conversation
-    // switches strand partway up. Assigning `scrollTop` directly is always
-    // instant and unaffected by the CSS, which is what 'auto' is documented to
-    // mean here. Only an explicit 'smooth' animates.
+    // Keep the container's CSS scroll-behavior at auto. Even a scrollTop
+    // assignment can animate under smooth CSS and restart on each measurement.
     if (behavior === 'smooth') {
       el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
     } else {

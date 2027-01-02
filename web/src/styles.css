@@ -359,6 +359,11 @@ select:focus-visible {
   overflow: hidden;
 }
 
+.chat-panel .jcode-thread .jcode-message {
+  /* Virtualized history rows must be visible on the very first frame. */
+  animation: none;
+}
+
 /* Feather (羽化) the bottom edge of the timeline so messages softly dissolve
    into the surface as they meet the composer, instead of being hard-cut by a
    border-t. Mask is background-agnostic (content goes transparent). Mirrors

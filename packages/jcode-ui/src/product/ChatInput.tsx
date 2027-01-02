@@ -540,7 +540,7 @@ export function ChatInput({
   const currentWindow = providers.find(p => p.id === providerName)?.models.find(m => m.id === modelName)?.context_limit
   const hasUsage = !!tokenSnapshot && tokenSnapshot.total_tokens > 0
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setSmallerWindow(null)
     setShowContextPopup(false)
     setTaskStats(null)
@@ -590,6 +590,16 @@ export function ChatInput({
     draftLiveRef.current = { key: draftKey, text, sessionId: currentSessionId }
     setInput(text)
     if (!initializing) {
+      // The editor stays mounted across conversations. Drop pickers and
+      // pending actions tied to the old draft before the next paint.
+      setShowSlashMenu(false)
+      setShowModelPicker(false)
+      setShowModePicker(false)
+      setShowEffortPicker(false)
+      setShowAgentPicker(false)
+      setShowAddMenu(false)
+      setShowManageModels(false)
+      setModelFilter('')
       setPendingImages([])
       setPendingFiles([])
       setIsUploadingFiles(false)
