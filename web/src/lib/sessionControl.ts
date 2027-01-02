@@ -147,8 +147,9 @@ export class SessionControls {
       return view
     }).catch(() => {
       if (this.busy.get(id) === op) {
-        // Retain only local editing continuity, never a failed lease's write proof.
-        const keepDraft = prev?.state === 'controller' || prev?.keepDraft === true
+        // Recovery may have confirmed the expired owner before its reply was lost.
+        // Preserve the current editor without carrying over any write proof.
+        const keepDraft = this.views.get(id)?.state === 'controller' || this.draftOnly(id)
         this.views.set(id, { state: 'unavailable', session_id: id, owner: '', epoch: '', expires_at: 0, keepDraft })
         // Never retry a decision. Resolve unknown outcomes by reading state.
         if (action !== 'status' && action !== 'join') this.pending.add(id)

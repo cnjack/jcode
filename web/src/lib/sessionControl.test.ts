@@ -106,6 +106,56 @@ describe('returning to an idle session', () => {
     expect(access.canWrite('task')).toBe(false)
   })
 
+  it('keeps drafting when an expired owner wakes before the network returns', async () => {
+    const access = new SessionControls()
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    const actions: string[] = []
+    let online = true
+    access.configure(true, async (_, action) => {
+      actions.push(action)
+      if (!online) throw new Error('offline')
+      if (actions.length === 1) return grant()
+      return action === 'recover' ? grant('new') : expired
+    })
+    try {
+      access.focus('task')
+      await access.refresh('task')
+      await access.refresh('task')
+      expect(actions).toEqual(['join', 'status'])
+      expect(access.draftOnly('task')).toBe(true)
+      visibility.mockReturnValue('visible')
+      online = false
+      await access.refresh('task')
+      expect(access.view('task')?.state).toBe('unavailable')
+      expect(access.draftOnly('task')).toBe(true)
+      expect(access.canWrite('task')).toBe(false)
+      expect(access.headers('task').has('X-Jcode-Epoch')).toBe(false)
+      online = true
+      await access.refresh('task')
+      expect(actions).toEqual(['join', 'status', 'status', 'join', 'recover'])
+      expect(access.terminal('task')?.epoch).toBe('new')
+    } finally {
+      visibility.mockRestore()
+    }
+  })
+
+  it('keeps the editor when both recovery and its status check lose their replies', async () => {
+    const access = new SessionControls()
+    const actions: string[] = []
+    access.configure(true, async (_, action) => {
+      actions.push(action)
+      if (action === 'join') return expired
+      throw new Error('offline')
+    })
+    access.focus('task')
+    await access.refresh('task')
+    expect(actions).toEqual(['join', 'recover', 'status'])
+    expect(access.draftOnly('task')).toBe(true)
+    expect(access.canWrite('task')).toBe(false)
+    expect(access.terminal('task')).toBeUndefined()
+    expect(access.headers('task').has('X-Jcode-Epoch')).toBe(false)
+  })
+
   it('recovers only the active original window with the epoch confirmed by the host', async () => {
     const access = new SessionControls()
     const actions: string[] = []
