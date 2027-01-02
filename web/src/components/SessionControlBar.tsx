@@ -9,7 +9,7 @@ import { useAppSelector } from '../app/hooks'
 // Only the normal controller status belongs in the desktop title row.
 function compactControl(id: string) {
   const view = controls.view(id)
-  return controls.available() && view?.state === 'controller' && !view.request_id && !controls.gap(id)
+  return controls.available() && view?.state === 'controller' && controls.canWrite(id) && !view.request_id && !controls.gap(id)
     ? view : undefined
 }
 
@@ -42,20 +42,33 @@ export function SessionControlBar({ id, visible, desktop }: { id: string; visibl
     controls.focus(id)
     if (!id) return
     const refresh = () => void controls.refresh(id)
+    const checkConnection = () => controls.invalidate(id)
+    const onVisible = () => {
+      if (document.visibilityState !== 'hidden') checkConnection()
+    }
     const tick = () => {
       const current = controls.view(id)
       if (current?.state === 'controller') {
         void controls.refresh(id, 'renew')
+      } else if (current?.state === 'expired') {
+        // A writer or a pending handoff may have delayed the original window's recovery.
+        onVisible()
       } else if (!current || current.state === 'unavailable' || current.state === 'waiting' ||
-        (current.state !== 'expired' && current.expires_at <= Date.now())) refresh()
+        current.expires_at <= Date.now()) refresh()
     }
     const timer = setInterval(tick, 25000)
-    window.addEventListener('focus', refresh)
-    window.addEventListener('online', refresh)
+    window.addEventListener('focus', checkConnection)
+    window.addEventListener('online', checkConnection)
+    window.addEventListener('offline', checkConnection)
+    window.addEventListener('pageshow', onVisible)
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
       clearInterval(timer)
-      window.removeEventListener('focus', refresh)
-      window.removeEventListener('online', refresh)
+      window.removeEventListener('focus', checkConnection)
+      window.removeEventListener('online', checkConnection)
+      window.removeEventListener('offline', checkConnection)
+      window.removeEventListener('pageshow', onVisible)
+      document.removeEventListener('visibilitychange', onVisible)
       controls.focus('')
     }
   }, [id, connected])
@@ -65,7 +78,8 @@ export function SessionControlBar({ id, visible, desktop }: { id: string; visibl
     const timer = setTimeout(() => void controls.refresh(id), Math.max(1000, next - Date.now() + 200))
     return () => clearTimeout(timer)
   }, [view, id, state])
-  if (!visible || !id || (desktop && compactControl(id))) return null
+  const drafting = controls.draftOnly(id)
+  if (!visible || !id || (desktop && compactControl(id)) || (drafting && !controls.gap(id))) return null
   const button = (action: ControlAction, primary = false) => (
     <button type="button" disabled={controls.isBusy(id)} onClick={() => void controls.refresh(id, action)}
       className={'rounded-[var(--radius-md)] border border-[var(--color-border)] px-3 py-1.5 font-medium disabled:opacity-60 ' +
@@ -82,13 +96,13 @@ export function SessionControlBar({ id, visible, desktop }: { id: string; visibl
     : state !== 'controller' ? t('handoff.' + state) : ''
   return (
     <section data-session-control data-control={state} aria-label={t('handoff.title')} className="relative z-[3] shrink-0 text-xs">
-      <div className="mx-auto flex h-10 min-w-0 max-w-4xl items-center justify-center gap-2 pl-5 pr-28 pt-1 text-[var(--color-muted-foreground)] max-[899px]:pl-32 max-[359px]:gap-1">
+      {!drafting && <div className="mx-auto flex h-10 min-w-0 max-w-4xl items-center justify-center gap-2 pl-5 pr-28 pt-1 text-[var(--color-muted-foreground)] max-[899px]:pl-32 max-[359px]:gap-1">
         <ComputerDesktopIcon className="h-3.5 w-3.5 shrink-0 max-[420px]:hidden" />
         <span className="min-w-0 truncate" title={path}>{path}</span>
         {owner && <span className="shrink-0 font-medium text-[var(--color-foreground)]" title={t('handoff.title')}>{state === 'controller' ? t('handoff.you') : owner}</span>}
         {last && <time className="hidden shrink-0 md:inline" title={t('handoff.progress')} dateTime={new Date(last).toISOString()}>{new Date(last).toLocaleTimeString()}</time>}
-      </div>
-      {body && <div role="status" className="mx-auto flex max-w-4xl flex-wrap items-center gap-2 px-5 pb-2">
+      </div>}
+      {!drafting && body && <div role="status" className="mx-auto flex max-w-4xl flex-wrap items-center gap-2 px-5 pb-2">
         <span className="min-w-0 flex-1 basis-48 text-[var(--color-foreground)]">{body}</span>
         {view?.request_id && <>{button('deny')}{button('allow', true)}</>}
         {(state === 'observer' || state === 'denied') && button('request')}

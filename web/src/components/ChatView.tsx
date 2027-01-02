@@ -11,7 +11,8 @@
  */
 
 import { ModelProfilePanel } from './ModelProfilePanel'
-import { AskUserCard, Thread } from 'jcode-ui'
+import { ChatBubbleLeftRightIcon } from '@heroicons/react/24/outline'
+import { AskUserCard, Thread, ThreadWelcome } from 'jcode-ui'
 import { GoalBanner, ChatInput } from 'jcode-ui/product'
 import { WorktreePanel } from './WorktreePanel'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
@@ -74,6 +75,19 @@ export function ChatView({ readOnly }: ChatViewProps) {
   const taskId = useAppSelector((s) => s.session.currentSessionId)
   useSyncExternalStore(sessionControls.subscribe, sessionControls.version)
   const observing = !sessionControls.canWrite(taskId)
+  const draftOnly = sessionControls.draftOnly(taskId) ? {
+    notice: (
+      <div role="status" data-control={sessionControls.view(taskId)?.state}
+        className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-[var(--color-muted-foreground)]">
+        <span>{t('handoff.drafting')}</span>
+        <button type="button" disabled={sessionControls.isBusy(taskId)}
+          onClick={() => void sessionControls.refresh(taskId)}
+          className="font-medium text-[var(--color-foreground)] underline underline-offset-2 disabled:opacity-50">
+          {t('handoff.join')}
+        </button>
+      </div>
+    ),
+  } : undefined
   const onDownloadFile = useCallback((href: string, fileName: string): boolean => {
     const base = apiBase || document.baseURI
     try {
@@ -127,7 +141,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
       ? { label: t('worktree.title'), open: () => setWorktreeFor(taskId) }
       : undefined,
   }), [composer, taskId, workspaceKind, readOnly, t])
-  const worktrees = worktreeFor && worktreeFor === taskId
+  const worktrees = !observing && worktreeFor && worktreeFor === taskId
     ? <WorktreePanel key={`worktrees-${taskId}`} session={taskId} close={() => setWorktreeFor('')} /> : null
   const hasMessages = useAppSelector((s) => s.chat.timeline.length > 0)
   const sessionLoading = useAppSelector((s) => s.chat.sessionLoading)
@@ -158,12 +172,19 @@ export function ChatView({ readOnly }: ChatViewProps) {
 
   if (!readOnly && conversationLoadPhase !== 'idle') return <ConversationLoadingView />
 
-  if (readOnly || observing) {
+  if (readOnly || (observing && !draftOnly)) {
     return (
       <div className="chat-panel flex min-h-0 flex-1 flex-col" data-observing={observing || undefined}>
         <div className="min-h-0 flex-1">
           <Thread
             overscanBottom={8}
+            emptyState={!readOnly && !sessionLoading && sessionControls.view(taskId) && (
+              <ThreadWelcome
+                logo={<ChatBubbleLeftRightIcon className="h-8 w-8 text-[var(--color-muted-foreground)]" />}
+                title={t('handoff.readOnly')}
+                subtitle={t('handoff.empty')}
+              />
+            )}
             renderPending={() => <PendingIndicator />}
             onDownloadFile={onDownloadFile}
             validateDownloadFile={validateDownloadFile}
@@ -219,18 +240,18 @@ export function ChatView({ readOnly }: ChatViewProps) {
             <span className="wl-dim">]</span>
           </div>
           <h2 className="welcome-title">{title}</h2>
-          <p className="welcome-sub">
+          {!draftOnly && <p className="welcome-sub">
             {subtitleBefore}
             <kbd className="welcome-kbd">/</kbd>
             {subtitleAfter}
-          </p>
+          </p>}
         </div>
         {/* Centered elevated composer. z-[2] keeps its upward-opening menus
             (model picker, slash palette) above the welcome hero text. */}
         <div className="welcome-composer z-[2] w-full max-w-4xl px-5">
-          <RemoteConnectionNotice />
+          {!draftOnly && <RemoteConnectionNotice />}
           {worktrees}{modelPanel}
-          <ChatInput host={host} attachmentDraft={attachmentDraft} elevated pickerPlacement="bottom" onSent={() => { /* timeline auto-follows */ }} />
+          <ChatInput host={host} attachmentDraft={attachmentDraft} draftOnly={draftOnly} elevated pickerPlacement="bottom" onSent={() => { /* timeline auto-follows */ }} />
         </div>
         {/* Bottom half balances the center */}
         <div className="min-h-0 flex-1" aria-hidden="true" />
@@ -242,7 +263,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
   // `.chat-col` is shared with messages so the input box width matches the
   // message column exactly (same max-width + 20px horizontal inset).
   return (
-    <div className="chat-panel flex min-h-0 flex-1 flex-col">
+    <div className="chat-panel flex min-h-0 flex-1 flex-col" data-observing={observing || undefined}>
       <ModelBackdrop kind={backdropKind} />
       <div className="chat-content-layer min-h-0 flex-1">
         <Thread
@@ -256,17 +277,18 @@ export function ChatView({ readOnly }: ChatViewProps) {
       </div>
       {/* z-[2] keeps the composer’s upward-opening menus above the thread layer. */}
       <div className="chat-content-layer chat-col relative z-[2]">
-        <RemoteConnectionNotice />
-        {workspaceKind !== 'scratch' && <TaskChecks key={'checks-' + taskId} session={taskId} />}
-        <TaskWaits key={`waits-${taskId}`} session={taskId} />
-        {worktrees}{modelPanel}
-        <TaskActivity key={taskId} session={taskId} />
-        {/* Goal pill floats behind the composer; composer sits on top (higher z-index). */}
-        <GoalBanner host={host} />
-        <div className={pendingAskUser ? 'hidden' : undefined} aria-hidden={pendingAskUser ? true : undefined}>
-          <ChatInput host={host} attachmentDraft={attachmentDraft} onSent={() => { /* timeline auto-follows via useStreamFollow */ }} />
+        {!draftOnly && <>
+          <RemoteConnectionNotice />
+          {workspaceKind !== 'scratch' && <TaskChecks key={'checks-' + taskId} session={taskId} />}
+          <TaskWaits key={`waits-${taskId}`} session={taskId} />
+          {worktrees}{modelPanel}
+          <TaskActivity key={taskId} session={taskId} />
+          <GoalBanner host={host} />
+        </>}
+        <div className={pendingAskUser && !draftOnly ? 'hidden' : undefined} aria-hidden={pendingAskUser && !draftOnly ? true : undefined}>
+          <ChatInput host={host} attachmentDraft={attachmentDraft} draftOnly={draftOnly} onSent={() => { /* timeline auto-follows via useStreamFollow */ }} />
         </div>
-        {pendingAskUser && (
+        {pendingAskUser && !draftOnly && (
           <AskUserCard
             key={pendingAskUser.askUserId}
             tool={pendingAskUser}
