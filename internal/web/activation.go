@@ -289,19 +289,12 @@ func (s *Server) ensureConversationLocked(
 		}
 	}
 	buildMode := s.activeMode()
-	var restoredState *session.SessionState
 	if meta != nil {
 		project = meta.Project
-		entries, err := session.LoadSession(sessionID)
-		if err != nil {
+		// Skip transcript replay on a warm activation, including the second
+		// (focus) request. Check the file before any scratch folder repair.
+		if err := session.CheckSessionFile(sessionID); err != nil {
 			return activationResult{}, fmt.Errorf("%w: %s: %v", errConversationNotFound, sessionID, err)
-		}
-		restoredState = session.ReconstructState(entries)
-		buildMode = mode.Approval.String()
-		if savedMode, err := session.LoadSessionModeStrict(sessionID); err != nil {
-			config.Logger().Printf("[web] activation: mode journal unavailable for %s; restoring approval: %v", sessionID, err)
-		} else {
-			buildMode = restoredWebSessionMode(savedMode).String()
 		}
 	} else {
 		if project == "" {
@@ -384,6 +377,20 @@ func (s *Server) ensureConversationLocked(
 		}
 	}
 
+	var restoredState *session.SessionState
+	if meta != nil {
+		entries, err := session.LoadSession(sessionID)
+		if err != nil {
+			return activationResult{}, fmt.Errorf("%w: %s: %v", errConversationNotFound, sessionID, err)
+		}
+		restoredState = session.ReconstructState(entries)
+		buildMode = mode.Approval.String()
+		if savedMode, err := session.LoadSessionModeStrict(sessionID); err != nil {
+			config.Logger().Printf("[web] activation: mode journal unavailable for %s; restoring approval: %v", sessionID, err)
+		} else {
+			buildMode = restoredWebSessionMode(savedMode).String()
+		}
+	}
 	eng, err := s.assembleConversationEngine(ctx, sessionID, target, buildMode, workspaceKind)
 	if err != nil {
 		cleanupScratch()

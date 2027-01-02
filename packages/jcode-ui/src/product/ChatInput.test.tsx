@@ -788,6 +788,32 @@ describe('file attachments', () => {
     })
   })
 
+  it('ignores native drops while the retained composer is inert and resumes on cancel', async () => {
+    let onFileDrop: ((event: FileDropEvent) => void) | undefined
+    const readDroppedImage = vi.fn(async () => null)
+    const { container } = renderComposer(makeHost({
+      listenForFileDrops: async (listener) => {
+        onFileDrop = listener
+        return () => {}
+      },
+      readDroppedImage,
+    }))
+    const composer = container.querySelector('.jcode-product-composer') as HTMLDivElement
+    vi.spyOn(composer, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 0, right: 500, bottom: 200, width: 500, height: 200, x: 0, y: 0, toJSON: () => ({}),
+    })
+    await waitFor(() => expect(onFileDrop).toBeTypeOf('function'))
+    container.setAttribute('inert', '')
+    await act(async () => onFileDrop?.({ type: 'drop', paths: ['/tmp/blocked.pdf'], x: 100, y: 100 }))
+    expect(readDroppedImage).not.toHaveBeenCalled()
+    expect(container.querySelector('.jcode-pending-attachments')).toBeNull()
+
+    container.removeAttribute('inert')
+    await act(async () => onFileDrop?.({ type: 'drop', paths: ['/tmp/allowed.pdf'], x: 100, y: 100 }))
+    expect(container.textContent).toContain('allowed.pdf')
+    expect(container.textContent).not.toContain('blocked.pdf')
+  })
+
   it('drops a delayed native image read after an s1 to s2 to s1 transition', async () => {
     const image = deferred<{ data: string; media_type: string; name: string } | null>()
     let onFileDrop: ((event: FileDropEvent) => void) | undefined

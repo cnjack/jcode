@@ -7,17 +7,8 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-/**
- * The Thread scroll container carries the `scroll-smooth` Tailwind class
- * (`scroll-behavior: smooth`). Under that CSS, `el.scrollTo({ behavior: 'auto' })`
- * *animates* instead of snapping, and mid-animation scroll events flip
- * `isAtBottomRef` to false before the target lands — which then suppresses the
- * re-measure follow-up and strands conversation switches partway up the thread.
- *
- * `scrollToBottom` must therefore snap via a direct `scrollTop` assignment
- * (unaffected by CSS `scroll-behavior`) for the default 'auto' behavior, and
- * only animate when explicitly asked for 'smooth'.
- */
+// The Thread container uses the browser's default scroll-behavior so an
+// assignment snaps immediately. Explicit smooth requests still animate.
 describe('useAutoScroll.scrollToBottom', () => {
   function attachScrollContainer() {
     const el = document.createElement('div')
@@ -41,7 +32,7 @@ describe('useAutoScroll.scrollToBottom', () => {
     return { el, scrollTo, getScrollTop: () => scrollTop }
   }
 
-  it('snaps via scrollTop assignment for the default behavior (ignores scroll-behavior CSS)', () => {
+  it('snaps via scrollTop assignment for the default behavior', () => {
     const { el, scrollTo, getScrollTop } = attachScrollContainer()
     const { result } = renderHook(() => useAutoScroll<HTMLDivElement>())
     ;(result.current.ref as MutableRefObject<HTMLDivElement | null>).current = el

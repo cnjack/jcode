@@ -395,7 +395,6 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void } = {}) {
 
   async function openItem(row: SessionRow) {
     onNavigate?.()
-    dispatch(uiActions.setView('chat'))
     // Marking read is metadata bookkeeping — fire-and-forget so it never sits
     // on the resume critical path (an awaited PATCH here delayed the replay
     // by a full round trip on every unread open).

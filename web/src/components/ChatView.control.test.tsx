@@ -3,7 +3,8 @@ import { createMockRuntime, RuntimeProvider } from 'jcode-ui-core/runtime'
 import { Provider } from 'react-redux'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { outbox } from '../app/outbox'
-import { sessionActions, store } from '../app/store'
+import { chatActions, conversationLoadActions, sessionActions, store } from '../app/store'
+import { useChatRuntime } from '../app/runtime'
 import { i18n } from '../i18n'
 import { sessionControls as controls, type SessionControl } from '../lib/sessionControl'
 import { ChatView } from './ChatView'
@@ -21,6 +22,8 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  store.dispatch(conversationLoadActions.reset())
+  store.dispatch(chatActions.clearChat())
   controls.configure(false)
   vi.restoreAllMocks()
 })
@@ -63,4 +66,45 @@ describe('empty scratch session control', () => {
     expect(screen.getByRole('heading', { name: i18n.t('handoff.readOnly') })).toBeTruthy()
     expect(screen.queryByRole('textbox')).toBeNull()
   })
+})
+
+function ConnectedChat() {
+  const runtime = useChatRuntime()
+  return <RuntimeProvider runtime={runtime}><ChatView /></RuntimeProvider>
+}
+
+it('retains the panel, scroller and editor during a same-layout conversation switch', async () => {
+  controls.configure(true, async id => ({ ...grant('controller'), session_id: id }))
+  await controls.refresh(task)
+  await controls.refresh('next')
+  store.dispatch(chatActions.addMessage({ role: 'user', content: 'first message' }))
+  const { container } = render(<Provider store={store}><ConnectedChat /></Provider>)
+  const panel = container.querySelector('.chat-panel')
+  const scroller = container.querySelector('.jcode-thread')
+  const editor = screen.getByRole('textbox') as HTMLTextAreaElement
+  const unchanged = () => {
+    expect(container.querySelector('.chat-panel')).toBe(panel)
+    expect(container.querySelector('.jcode-thread')).toBe(scroller)
+    expect(screen.getByRole('textbox')).toBe(editor)
+    expect(container.querySelector('.conversation-loading,.resume-skeleton')).toBeNull()
+  }
+  expect(scroller).toBeTruthy()
+  expect(scroller?.classList.contains('scroll-smooth')).toBe(false)
+  fireEvent.change(editor, { target: { value: 'previous draft' } })
+  act(() => {
+    store.dispatch(conversationLoadActions.begin({
+      requestId: 'req', target: { uuid: 'next', project: '/workspace' }, keepForeground: true,
+    }))
+  })
+  unchanged()
+  expect(editor.value).toBe('previous draft')
+  act(() => {
+    store.dispatch(chatActions.replaceConversation([{
+      kind: 'message', seq: 123, data: { id: 'new', content: 'second message', role: 'user', timestamp: 1 },
+    }]))
+    store.dispatch(sessionActions.setCurrentSession('next'))
+    store.dispatch(conversationLoadActions.finish({ requestId: 'req' }))
+  })
+  unchanged()
+  expect(editor.value).toBe('')
 })

@@ -30,7 +30,7 @@ import {
 import { resolveAccess } from './app/access'
 import { WEB_TOKEN_KEY } from './lib/authToken'
 import { WSClient } from './lib/ws'
-import { api, isAPIError } from './lib/api'
+import { api, clearSessionHistoryCache, isAPIError } from './lib/api'
 import { apiBase } from './lib/apiBase'
 import { normalizeMode, type TaskItem } from './lib/types'
 import { useAppDispatch, useAppSelector } from './app/hooks'
@@ -49,7 +49,8 @@ import { outbox } from './app/outbox'
 import { loadSession, loadSessions, loadTasks } from './app/store'
 import { bridgeWS } from './app/wsBridge'
 import { useChatRuntime } from './app/runtime'
-import { selectPreviewingConversation, selectShowSessionChrome } from './app/selectors'
+import { ConversationSwitchStatus } from './components/ConversationLoadingView'
+import { selectPreviewingConversation, selectShowSessionChrome, selectSwitchingConversation } from './app/selectors'
 import {
   coldDesktopFreshTarget,
   initializePageBootState,
@@ -325,9 +326,10 @@ export default function App() {
     if (startup !== 'ready' && startup !== 'checking') {
       disconnectWS()
       sessionControls.configure(false)
+      clearSessionHistoryCache()
     }
   }, [startup, disconnectWS])
-  useEffect(() => () => { disconnectWS(); sessionControls.configure(false) }, [disconnectWS])
+  useEffect(() => () => { disconnectWS(); sessionControls.configure(false); clearSessionHistoryCache() }, [disconnectWS])
 
   // Global keyboard shortcuts: ⌘K (command palette), ⌘N / ⇧⌘O (new chat), Esc
   // (close overlays). ⌘N is reserved by browsers (new window) so it only fires
@@ -410,6 +412,10 @@ function Shell({ activeView }: { activeView: 'chat' | 'automations' | 'cloud-mob
   const wsConnected = useAppSelector((s) => s.session.wsConnected)
   const showSessionChrome = useAppSelector(selectShowSessionChrome)
   const previewingConversation = useAppSelector(selectPreviewingConversation)
+  const switching = useAppSelector(selectSwitchingConversation)
+  // React 18 forwards inert as a string attribute. Leave navigation available
+  // for a newer selection while preventing actions against the old task.
+  const freeze = switching ? { inert: '' } : undefined
 
   // Panel state — a right panel (files/changes/plan/artifacts) and a
   // bottom panel (terminal) that can be open simultaneously.
@@ -543,29 +549,31 @@ function Shell({ activeView }: { activeView: 'chat' | 'automations' | 'cloud-mob
           {/* Every native desktop exposes the same task context and application
               launchers. macOS places them in its overlay band; Windows/Linux
               place the row at the top of the web content below the OS chrome. */}
-          {showSessionChrome && isTauri && (
-            <DesktopTitlebar
-              isRunning={isRunning}
-              wsConnected={wsConnected}
-              activePanel={rightPanelOpen ? rightPanelTab : 'none'}
-              terminalOpen={bottomPanel === 'terminal'}
-              onTogglePanel={togglePanel}
-            />
-          )}
-          {showSessionChrome && !isTauri && (
-            <TopBar
-              isRunning={isRunning}
-              wsConnected={wsConnected}
-              activePanel={rightPanelOpen ? rightPanelTab : 'none'}
-              terminalOpen={bottomPanel === 'terminal'}
-              onTogglePanel={togglePanel}
-            />
-          )}
-          {/* Browser fallback: retain the standalone per-session switch. */}
-          {showSessionChrome && !isTauri && <CloudSyncToggle />}
-          {/* Codex-style computer-use PiP — floats under the TopBar, shows the
-              latest screenshot from the session's computer_screenshot calls. */}
-          {activeView === 'chat' && <ComputerShotPiP />}
+          <div className="contents" {...freeze}>
+            {showSessionChrome && isTauri && (
+              <DesktopTitlebar
+                isRunning={isRunning}
+                wsConnected={wsConnected}
+                activePanel={rightPanelOpen ? rightPanelTab : 'none'}
+                terminalOpen={bottomPanel === 'terminal'}
+                onTogglePanel={togglePanel}
+              />
+            )}
+            {showSessionChrome && !isTauri && (
+              <TopBar
+                isRunning={isRunning}
+                wsConnected={wsConnected}
+                activePanel={rightPanelOpen ? rightPanelTab : 'none'}
+                terminalOpen={bottomPanel === 'terminal'}
+                onTogglePanel={togglePanel}
+              />
+            )}
+            {/* Browser fallback: retain the standalone per-session switch. */}
+            {showSessionChrome && !isTauri && <CloudSyncToggle />}
+            {/* Codex-style computer-use PiP — floats under the TopBar, shows the
+                latest screenshot from the session's computer_screenshot calls. */}
+            {activeView === 'chat' && <ComputerShotPiP />}
+          </div>
 
           {/* Settings owns its own navigation rail and back action, so the
               conversation sidebar should only accompany workspace views. */}
@@ -574,8 +582,9 @@ function Shell({ activeView }: { activeView: 'chat' | 'automations' | 'cloud-mob
           {/* Main column: the chat/page surface is an inset rounded card with
               breathing room; its left corners are fully rounded because the
               sidebar is outside the card. */}
-          <main className="workspace-main relative flex min-h-0 min-w-0 flex-1 flex-col">
-            <SessionControlBar key={sessionId} id={sessionId}
+          {switching && <ConversationSwitchStatus />}
+          <main className="workspace-main relative flex min-h-0 min-w-0 flex-1 flex-col" aria-busy={switching || undefined} {...freeze}>
+            <SessionControlBar id={sessionId}
               visible={activeView === 'chat' && !previewingConversation} desktop={isTauri} />
             {activeView === 'chat' && <ChatView />}
             {activeView === 'automations' && (

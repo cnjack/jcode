@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/cloudwego/eino/schema"
@@ -277,12 +278,20 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	entries, err := session.LoadSession(id)
+	// The UI keeps a small in-memory replay cache. Still authorize and read
+	// every request; never persist conversation contents in an HTTP cache.
+	w.Header().Set("Cache-Control", "private, no-store")
+	previous, _ := strconv.Unquote(r.Header.Get("If-None-Match"))
+	entries, revision, err := session.LoadSessionIfChanged(id, previous)
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
-
+	w.Header().Set("ETag", `"`+revision+`"`)
+	if previous == revision {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	writeJSON(w, http.StatusOK, entries)
 }
 

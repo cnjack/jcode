@@ -17,6 +17,7 @@ import { GoalBanner, ChatInput } from 'jcode-ui/product'
 import { WorktreePanel } from './WorktreePanel'
 import { useCallback, useMemo, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
+import { selectPreviewingConversation } from '../app/selectors'
 import { useAppSelector } from '../app/hooks'
 import { useProductComposerHost } from '../app/composerHost'
 import kimiBackground from '../assets/kimi-light-background.webp'
@@ -145,7 +146,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
     ? <WorktreePanel key={`worktrees-${taskId}`} session={taskId} close={() => setWorktreeFor('')} /> : null
   const hasMessages = useAppSelector((s) => s.chat.timeline.length > 0)
   const sessionLoading = useAppSelector((s) => s.chat.sessionLoading)
-  const conversationLoadPhase = useAppSelector((s) => s.conversationLoad.phase)
+  const previewing = useAppSelector(selectPreviewingConversation)
   const pendingAskUser = useAppSelector((s) => {
     for (const item of s.chat.timeline) {
       if (
@@ -170,13 +171,14 @@ export function ChatView({ readOnly }: ChatViewProps) {
     ? t('workspace.noProject')
     : projectName(projectPath) || 'jcode'
 
-  if (!readOnly && conversationLoadPhase !== 'idle') return <ConversationLoadingView />
+  if (!readOnly && previewing) return <ConversationLoadingView />
 
   if (readOnly || (observing && !draftOnly)) {
     return (
       <div className="chat-panel flex min-h-0 flex-1 flex-col" data-observing={observing || undefined}>
         <div className="min-h-0 flex-1">
           <Thread
+            threadKey={taskId}
             overscanBottom={8}
             emptyState={!readOnly && !sessionLoading && sessionControls.view(taskId) && (
               <ThreadWelcome
@@ -267,6 +269,7 @@ export function ChatView({ readOnly }: ChatViewProps) {
       <ModelBackdrop kind={backdropKind} />
       <div className="chat-content-layer min-h-0 flex-1">
         <Thread
+          threadKey={taskId}
           overscanBottom={28}
           hidePendingAskUser
           renderPending={pendingAskUser ? () => null : () => <PendingIndicator />}

@@ -11,7 +11,7 @@
  * `virtualize={false}` for short/replay timelines where DOM simplicity matters.
  */
 
-import { Fragment, useCallback, useLayoutEffect, useMemo, useRef } from 'react'
+import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useRuntimeState } from '../runtime/context.js'
@@ -31,6 +31,8 @@ export interface ThreadRenderSlots {
 }
 
 export interface ThreadProps extends ThreadRenderSlots {
+  /** Reset scroll intent and measurements when a virtualized thread changes. */
+  threadKey?: string
   /** Enable windowed virtualization. Default true. Disable for short/replay
    *  timelines. */
   virtualize?: boolean
@@ -54,6 +56,7 @@ export interface ThreadProps extends ThreadRenderSlots {
 }
 
 export function Thread({
+  threadKey,
   renderItem,
   renderPending,
   renderEmpty,
@@ -117,6 +120,7 @@ export function Thread({
 
   return (
     <VirtualizedThread
+      threadKey={threadKey}
       items={items}
       isRunning={isRunning}
       renderItem={renderItem}
@@ -133,6 +137,7 @@ export function Thread({
 }
 
 interface VirtualizedThreadProps {
+  threadKey?: string
   items: ThreadItem[]
   isRunning: boolean
   renderItem: (item: ThreadItem) => ReactNode
@@ -147,6 +152,7 @@ interface VirtualizedThreadProps {
 }
 
 function VirtualizedThread({
+  threadKey,
   items,
   isRunning,
   renderItem,
@@ -159,7 +165,7 @@ function VirtualizedThread({
   autoScroll,
   containerRef,
 }: VirtualizedThreadProps): ReactNode {
-  const { ref: parentRef, getIsAtBottom, onScroll, scrollToBottom } = autoScroll
+  const { ref: parentRef, getIsAtBottom, onScroll } = autoScroll
   // Geometry alone cannot identify user intent while virtual rows are being
   // measured: as the estimated total grows, the browser emits scroll events
   // with a large temporary bottom gap. Keep the initial bottom lock until an
@@ -183,25 +189,12 @@ function VirtualizedThread({
   const rearmAtBottom = useCallback(() => {
     if (getIsAtBottom()) followMeasurementsRef.current = true
   }, [getIsAtBottom])
-  // count includes the trailing pending row + overscan spacer when present.
-  const trailingCount = (isRunning && renderPending ? 1 : 0) + (overscanBottom > 0 ? 1 : 0)
-  const count = items.length + trailingCount
-  const rowVirtualizer = useVirtualizer({
-    count,
-    getScrollElement: () => parentRef.current,
-    estimateSize: () => estimateSize,
-    overscan: 8,
-  })
-
-  // Pin to the true bottom once rows re-measure. On a freshly mounted thread
-  // (e.g. switching conversations) getTotalSize() starts at the row ESTIMATE and
-  // only converges after ResizeObserver measurements land — scrolling to the
-  // estimate would strand the view partway up. A layout effect closes each
-  // measurement gap before paint while the bottom lock remains armed.
-  const totalSize = rowVirtualizer.getTotalSize()
-  useLayoutEffect(() => {
-    if (followMeasurementsRef.current) scrollToBottom('auto')
-  }, [totalSize, scrollToBottom])
+  const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
+  const attachScroller = useCallback((el: HTMLDivElement | null) => {
+    ;(parentRef as React.MutableRefObject<HTMLDivElement | null>).current = el
+    containerRef?.(el)
+    setScroller(el)
+  }, [parentRef, containerRef])
 
   return (
     // Wrapper: the scroll element MUST resolve to a concrete pixel height for the
@@ -219,10 +212,7 @@ function VirtualizedThread({
       }}
     >
       <div
-        ref={(el) => {
-          ;(parentRef as React.MutableRefObject<HTMLDivElement | null>).current = el
-          containerRef?.(el)
-        }}
+        ref={attachScroller}
         className={className}
         data-jcode-ui=""
         role={role}
@@ -269,72 +259,111 @@ function VirtualizedThread({
           } as React.CSSProperties
         }
       >
-        <div
-          style={{
-            height: Math.max(rowVirtualizer.getTotalSize(), 1),
-            position: 'relative',
-            width: '100%',
-          }}
-        >
-          {rowVirtualizer.getVirtualItems().map((vi) => {
-            // Trailing rows. Keys must be unique across the whole virtual list.
-            if (vi.index === items.length && isRunning && renderPending) {
-              return (
-                <div
-                  key={`__pending__${vi.index}`}
-                  data-index={vi.index}
-                  ref={rowVirtualizer.measureElement}
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    width: '100%',
-                    transform: `translateY(${vi.start}px)`,
-                  }}
-                >
-                  {renderPending()}
-                </div>
-              )
-            }
-            if (vi.index >= items.length) {
-              // overscan spacer
-              return (
-                <div
-                  key={`__overscan__${vi.index}`}
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    width: '100%',
-                    height: overscanBottom,
-                    transform: `translateY(${vi.start}px)`,
-                  }}
-                />
-              )
-            }
-            const item = items[vi.index]
-            return (
-              <div
-                key={`item-${item.seq}-${item.kind}-${vi.index}`}
-                data-index={vi.index}
-                ref={rowVirtualizer.measureElement}
-                style={{
-                  position: 'absolute',
-                  top: 0,
-                  left: 0,
-                  width: '100%',
-                  transform: `translateY(${vi.start}px)`,
-                }}
-              >
-                {renderItem(item)}
-              </div>
-            )
-          })}
-        </div>
+        {/* Only the measured rows belong to the conversation. Keep the scroll
+            container, composer and surrounding geometry mounted across switches. */}
+        {scroller && (
+          <VirtualRows
+            key={threadKey}
+            scroller={scroller}
+            items={items}
+            isRunning={isRunning}
+            renderItem={renderItem}
+            renderPending={renderPending}
+            estimateSize={estimateSize}
+            overscanBottom={overscanBottom}
+            autoScroll={autoScroll}
+            follow={followMeasurementsRef}
+            direction={userScrollDirectionRef}
+          />
+        )}
         {/* Footer flows after the virtual sizer — it is never virtualized so
             follow-up chips stay simple and measurable. */}
         {!isRunning && items.length > 0 && renderFooter?.()}
       </div>
+    </div>
+  )
+}
+
+type VirtualRowsProps = Pick<VirtualizedThreadProps,
+  'items' | 'isRunning' | 'renderItem' | 'renderPending' | 'estimateSize' | 'overscanBottom' | 'autoScroll'
+> & {
+  scroller: HTMLDivElement
+  follow: React.MutableRefObject<boolean>
+  direction: React.MutableRefObject<-1 | 0 | 1>
+}
+
+function VirtualRows({
+  scroller, items, isRunning, renderItem, renderPending, estimateSize,
+  overscanBottom, autoScroll: { scrollToBottom }, follow, direction,
+}: VirtualRowsProps) {
+  const count = items.length + (isRunning && renderPending ? 1 : 0)
+  const rowVirtualizer = useVirtualizer({
+    count,
+    getScrollElement: () => scroller,
+    estimateSize: () => estimateSize,
+    paddingEnd: overscanBottom,
+    // Render the tail on the first pass even if the previous conversation
+    // was much shorter or the user was reading its first page.
+    initialOffset: () => Math.max(0, count * estimateSize + overscanBottom - scroller.clientHeight),
+    overscan: 8,
+  })
+  useLayoutEffect(() => {
+    direction.current = 0
+    follow.current = true
+  }, [direction, follow])
+
+  // Close measurement gaps before paint until an explicit upward gesture.
+  const totalSize = rowVirtualizer.getTotalSize()
+  useLayoutEffect(() => {
+    if (follow.current) scrollToBottom('auto')
+  }, [totalSize, scrollToBottom, follow])
+
+  return (
+    <div
+      style={{
+        height: Math.max(totalSize, 1),
+        position: 'relative',
+        width: '100%',
+      }}
+    >
+      {rowVirtualizer.getVirtualItems().map((vi) => {
+        // Trailing rows. Keys must be unique across the whole virtual list.
+        if (vi.index === items.length && isRunning && renderPending) {
+          return (
+            <div
+              key={`__pending__${vi.index}`}
+              data-index={vi.index}
+              ref={rowVirtualizer.measureElement}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: '100%',
+                transform: `translateY(${vi.start}px)`,
+              }}
+            >
+              {renderPending()}
+            </div>
+          )
+        }
+        const item = items[vi.index]
+        return (
+          <div
+            key={`item-${item.seq}-${item.kind}-${vi.index}`}
+            data-index={vi.index}
+            ref={rowVirtualizer.measureElement}
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: '100%',
+              transform: `translateY(${vi.start}px)`,
+            }}
+          >
+            {renderItem(item)}
+          </div>
+        )
+      })}
     </div>
   )
 }

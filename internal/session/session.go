@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -2056,32 +2057,88 @@ func ListProjectMeta() (map[string]ProjectMeta, error) {
 	return loadProjectsLocked()
 }
 
-// LoadSession reads all entries from a session JSONL file identified by uuid.
-func LoadSession(id string) ([]Entry, error) {
+func sessionPath(id string) (string, error) {
 	if err := ValidateSessionID(id); err != nil {
-		return nil, err
+		return "", err
 	}
 	dir, err := config.SessionsDir()
 	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, id+".json"), nil
+}
+
+// CheckSessionFile validates an indexed transcript before reusing a live engine.
+// A missing transcript must still fail activation, even for an in-memory task.
+func CheckSessionFile(id string) error {
+	path, err := sessionPath(id)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("session %s not found: %w", id, err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("session %s is not a regular file", id)
+	}
+	return nil
+}
+
+func readSession(id string) ([]byte, error) {
+	path, err := sessionPath(id)
+	if err != nil {
 		return nil, err
 	}
-	filePath := filepath.Join(dir, id+".json")
-	data, err := os.ReadFile(filePath)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("session %s not found: %w", id, err)
 	}
+	return data, nil
+}
 
+// LoadSession reads all entries from a session JSONL file identified by uuid.
+func LoadSession(id string) ([]Entry, error) {
+	data, err := readSession(id)
+	if err != nil {
+		return nil, err
+	}
+	return decodeSession(id, data), nil
+}
+
+// LoadSessionIfChanged returns no entries if the caller already has this exact
+// file. Hash the snapshot we decode so a concurrent rewrite or an append cannot
+// associate a stale transcript with a new validator.
+func LoadSessionIfChanged(id, previous string) ([]Entry, string, error) {
+	data, err := readSession(id)
+	if err != nil {
+		return nil, "", err
+	}
+	digest := sha256.Sum256(data)
+	revision := hex.EncodeToString(digest[:])
+	if revision == previous {
+		return nil, revision, nil
+	}
+	return decodeSession(id, data), revision, nil
+}
+
+func decodeSession(id string, data []byte) []Entry {
 	var entries []Entry
 	var skipped int
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
 			continue
 		}
 		var e Entry
-		if err := json.Unmarshal([]byte(line), &e); err != nil {
+		if err := json.Unmarshal(line, &e); err != nil {
 			skipped++
-			preview := line
+			preview := string(line)
 			if len(preview) > 80 {
 				preview = preview[:80] + "..."
 			}
@@ -2093,7 +2150,7 @@ func LoadSession(id string) ([]Entry, error) {
 	if skipped > 0 {
 		config.Logger().Printf("[session] loaded %s with %d corrupted lines skipped", id, skipped)
 	}
-	return entries, nil
+	return entries
 }
 
 // LoadSessionModeStrict reads the latest durable unified mode without the
@@ -2102,18 +2159,10 @@ func LoadSession(id string) ([]Entry, error) {
 // closed rather than silently skipping it and reviving an older Full access
 // value. An empty result is the legacy/default Approval mode.
 func LoadSessionModeStrict(id string) (string, error) {
-	if err := ValidateSessionID(id); err != nil {
-		return "", err
-	}
-	dir, err := config.SessionsDir()
+	data, err := readSession(id)
 	if err != nil {
 		return "", err
 	}
-	data, err := os.ReadFile(filepath.Join(dir, id+".json"))
-	if err != nil {
-		return "", fmt.Errorf("session %s not found: %w", id, err)
-	}
-
 	latest := ""
 	for index, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(raw)
