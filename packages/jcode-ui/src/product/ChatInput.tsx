@@ -919,7 +919,8 @@ export function ChatInput({
     let unlisten: (() => void) | undefined
     void host.listenForFileDrops((event) => {
       if (!active) return
-      if (event.type === 'leave') {
+      // Native callbacks bypass DOM event targeting while the host freezes a view.
+      if (event.type === 'leave' || containerRef.current?.closest('[inert]')) {
         setIsDroppingFiles(false)
         return
       }
